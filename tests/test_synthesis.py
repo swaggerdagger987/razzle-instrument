@@ -1,0 +1,131 @@
+"""End-to-end tests for the Four-Pillar CBV Engine, Two-Guts Test, Sleeper Leagues, Trade Sandbox, Lab, and 6-Staff War Room."""
+
+from __future__ import annotations
+
+import re
+import unittest
+
+from razzle.lab import render_lab_page
+from razzle.portfolio import build_league_intelligence, evaluate_trade_sandbox
+from razzle.scoring import compile_sleeper_scoring, default_scoring
+from razzle.staff import answer_war_room, build_war_room_briefing, player_desk_notes
+from razzle.thesis import THESIS_PRESETS, UserThesis, thesis_from_form
+from razzle.valuation import compute_valuations
+
+
+class SynthesisValuationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = compute_valuations(THESIS_PRESETS["baseline"])
+
+    def _by_name(self, universe: dict, name: str) -> dict:
+        row = next((p for p in universe["players"].values() if p["name"] == name), None)
+        self.assertIsNotNone(row, f"Missing player {name}")
+        return row
+
+    def test_four_pillars_populated_for_core_stars(self) -> None:
+        for name in ("Jahmyr Gibbs", "Bijan Robinson", "Ja'Marr Chase", "Jaxon Smith-Njigba", "Brock Purdy", "Joe Burrow"):
+            row = self._by_name(self.base, name)
+            p = row["pillars"]
+            self.assertGreater(p["income"]["mid"], 1000)
+            self.assertLess(p["income"]["low"], p["income"]["high"])
+            self.assertIsNotNone(p["comps"]["mid"])
+            self.assertGreaterEqual(len(p["comps"]["peers"]), 4)
+            self.assertGreater(p["cost"]["mid"], 500)
+            self.assertEqual(len(row["radar"]), 6)
+            self.assertGreater(row["leverage"]["score"], 0)
+
+    def test_two_guts_bengals_moves_dcf_and_mispricing(self) -> None:
+        bull = compute_valuations(THESIS_PRESETS["bengals_bull"])
+        bear = compute_valuations(THESIS_PRESETS["bengals_bear"])
+        for name in ("Ja'Marr Chase", "Joe Burrow"):
+            b = self._by_name(bull, name)
+            r = self._by_name(bear, name)
+            self.assertGreater(b["intrinsicValue"] - r["intrinsicValue"], 1500)
+            self.assertGreater(b["thesisPpg"], r["thesisPpg"])
+
+    def test_open_factor_weights_and_discount_rate_dance(self) -> None:
+        win_now = compute_valuations(THESIS_PRESETS["win_now"])
+        rebuild = compute_valuations(THESIS_PRESETS["productive_struggle"])
+        vol_zero_eff = compute_valuations(THESIS_PRESETS["volume_purist"])
+
+        # Discount rate + horizon visibly shift valuations
+        gibbs_w = self._by_name(win_now, "Jahmyr Gibbs")
+        gibbs_r = self._by_name(rebuild, "Jahmyr Gibbs")
+        self.assertNotEqual(gibbs_w["intrinsicValue"], gibbs_r["intrinsicValue"])
+
+        # Zeroing out efficiency changes rankings vs baseline
+        jsn_base = self._by_name(self.base, "Jaxon Smith-Njigba")
+        jsn_no_eff = self._by_name(vol_zero_eff, "Jaxon Smith-Njigba")
+        self.assertNotEqual(jsn_base["factorTilt"], jsn_no_eff["factorTilt"])
+
+    def test_player_aura_nudge_moves_single_player(self) -> None:
+        chase = self._by_name(self.base, "Ja'Marr Chase")
+        th = thesis_from_form({"nudge_gsis": chase["gsisId"], "nudge_name": chase["name"], "nudge_pct": "20"}, THESIS_PRESETS["baseline"])
+        nudged = compute_valuations(th)
+        chase_n = self._by_name(nudged, "Ja'Marr Chase")
+        self.assertGreater(chase_n["intrinsicValue"], chase["intrinsicValue"] + 800)
+
+    def test_scoring_compiler_distinguishes_dynasty_sf_and_redraft_1qb(self) -> None:
+        dyn = compile_sleeper_scoring(
+            {
+                "name": "TheRealNFL",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "bonus_rec_te": 0.5, "pass_td": 4.0, "pass_int": -2.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX", "BN"],
+            }
+        )
+        red = compile_sleeper_scoring(
+            {
+                "name": "THE HIREMATH OPEN",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "FLEX", "K", "DEF", "BN"],
+            }
+        )
+        self.assertTrue(dyn.is_dynasty and dyn.is_superflex)
+        self.assertEqual(dyn.num_qbs, 2)
+        self.assertFalse(red.is_dynasty or red.is_superflex)
+        self.assertEqual(red.num_qbs, 1)
+        self.assertGreater(dyn.scoring_multiplier_vs_ppr("TE"), red.scoring_multiplier_vs_ppr("TE"))
+
+    def test_trade_sandbox_players_and_picks(self) -> None:
+        chase = self._by_name(self.base, "Ja'Marr Chase")
+        jsn = self._by_name(self.base, "Jaxon Smith-Njigba")
+        res = evaluate_trade_sandbox(
+            side_a_keys=[chase["gsisId"], "PICK:2027:2:Mid"],
+            side_b_keys=[jsn["gsisId"]],
+            val_universe=self.base,
+        )
+        self.assertEqual(len(res["sideA"]), 2)
+        self.assertEqual(len(res["sideB"]), 1)
+        self.assertGreater(res["totalsA"]["income"], 0)
+        self.assertGreater(res["totalsB"]["income"], 0)
+
+    def test_lab_renders_spider_and_scatter_with_watermark(self) -> None:
+        import html
+        body = render_lab_page(self.base, {}, THESIS_PRESETS["baseline"].active_summary(), lambda x: html.escape(str(x), quote=True))
+        self.assertIn("lab-spider-svg", body)
+        self.assertIn("lab-scatter-svg", body)
+        self.assertIn("razzle.lol", body)
+        self.assertIn("Save PNG", body)
+
+    def test_six_staff_voice_law_no_ai_wrapper_copy(self) -> None:
+        chase = self._by_name(self.base, "Ja'Marr Chase")
+        notes = player_desk_notes(chase, {})
+        self.assertGreaterEqual(len(notes), 4)
+        replies = answer_war_room(
+            "Compare Jahmyr Gibbs vs Bijan Robinson",
+            val_universe=self.base,
+            league_intel=None,
+            thesis_summary=THESIS_PRESETS["baseline"].active_summary(),
+        )
+        self.assertGreaterEqual(len(replies), 2)
+        combined = " ".join(n["body"] for n in notes) + " " + " ".join(r["body"] for r in replies)
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|powered by)\b", combined, re.IGNORECASE))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,10 +1,14 @@
 /* Screener. Season files live under screener/data/nfl and screener/data/college. */
 
 const ENGINE_COLS = [
-  { key: "engProj", label: "Proj", digits: 1 },
-  { key: "engSd", label: "SD", digits: 1 },
-  { key: "engRos", label: "ROS", digits: 1 },
-  { key: "engTitlePp", label: "Title Δpp", digits: 1 },
+  { key: "engDcf", label: "DCF Eq", digits: 0 },
+  { key: "engMkt", label: "Market", digits: 0 },
+  { key: "engEdge", label: "Edge %", digits: 1, signed: true },
+  { key: "engComps", label: "Comps", digits: 0 },
+  { key: "engCost", label: "Cost", digits: 0 },
+  { key: "engProj", label: "Proj PPG", digits: 1 },
+  { key: "engSd", label: "σ", digits: 1 },
+  { key: "engLev", label: "Lev", digits: 0 },
 ];
 
 const NFL_COLS = [
@@ -80,10 +84,14 @@ function mergeEngine(players) {
     if (!row) return player;
     return {
       ...player,
-      engProj: row.proj,
-      engSd: row.sd,
-      engRos: row.ros,
-      engTitlePp: row.titleOddsPp,
+      engDcf: row.intrinsicValue ?? null,
+      engMkt: row.marketValue ?? null,
+      engEdge: row.mispricingPct ?? null,
+      engComps: row.compsValue ?? null,
+      engCost: row.costValue ?? null,
+      engProj: row.thesisPpg ?? row.proj,
+      engSd: row.weeklySd ?? row.sd,
+      engLev: row.leverageScore ?? null,
     };
   });
 }
@@ -327,7 +335,16 @@ function render() {
     tr.appendChild(who);
     for (const col of columns) {
       const td = document.createElement("td");
-      td.textContent = format(player[col.key], col.digits);
+      const raw = player[col.key];
+      let text = format(raw, col.digits);
+      if (col.signed && text && Number(raw) > 0) text = "+" + text;
+      if (col.key === "engEdge" && text) {
+        text += "%";
+        const n = Number(raw);
+        if (n >= 12) td.className = "edge-cell pos";
+        else if (n <= -12) td.className = "edge-cell neg";
+      }
+      td.textContent = text;
       tr.appendChild(td);
     }
     frag.appendChild(tr);
@@ -460,13 +477,28 @@ load("data/catalog.json")
     state.week = "";
     fillSeason();
     fillWeeks();
-    return load("data/engine/screener.json")
-      .then((eng) => {
-        cache.engine = eng;
+    return load("/api/valuations.json")
+      .then((valData) => {
+        cache.engine = valData;
+        if (valData && valData.players && state.season === 2026) {
+          state.sortKey = "engDcf";
+        }
+        const banner = document.getElementById("thesis-banner");
+        const bText = document.getElementById("thesis-text");
+        if (banner && bText && valData && valData.thesis) {
+          bText.textContent = "Active thesis (" + (valData.mode || "dynasty").toUpperCase() + "): " + valData.thesis.join(" · ");
+          banner.hidden = false;
+        }
       })
-      .catch(() => {
-        cache.engine = null;
-      });
+      .catch(() =>
+        load("data/engine/screener.json")
+          .then((eng) => {
+            cache.engine = eng;
+          })
+          .catch(() => {
+            cache.engine = null;
+          })
+      );
   })
   .then(() => refresh())
   .catch(() => {

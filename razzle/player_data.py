@@ -30,6 +30,11 @@ class PlayerSheetContext:
     season_chart: list[dict[str, Any]] = field(default_factory=list)
     comps: list[dict[str, Any]] = field(default_factory=list)
     league_owners: list[str] = field(default_factory=list)
+    valuation: dict[str, Any] | None = None
+    in_league_trades: list[dict[str, Any]] = field(default_factory=list)
+    staff_notes: list[dict[str, str]] = field(default_factory=list)
+    active_nudge_pct: float = 0.0
+    thesis_summary: list[str] = field(default_factory=list)
     source_url: str = ""
     notes: list[str] = field(default_factory=list)
 
@@ -124,18 +129,22 @@ def game_log_for_gsis(gsis: str, year: int, week_loader: Callable[[int], dict | 
 
 
 def weekly_actuals_chart(game_log: list[dict], engine_weekly: list[dict] | None, projection_week: int) -> list[dict]:
-    eng_by_week = {row["week"]: row for row in (engine_weekly or [])}
+    actual_by_week = {int(row["week"]): row for row in (game_log or [])}
+    eng_by_week = {int(row["week"]): row for row in (engine_weekly or [])}
+    all_weeks = sorted(set(actual_by_week.keys()) | set(eng_by_week.keys()))
     points = []
-    for row in game_log:
-        wk = row["week"]
+    for wk in all_weeks:
+        act = actual_by_week.get(wk) or {}
         eng = eng_by_week.get(wk) or {}
         points.append(
             {
                 "week": wk,
-                "actual": row.get("ppr"),
+                "actual": act.get("ppr"),
                 "proj": eng.get("mean"),
                 "sd": eng.get("sd"),
-                "forecast": wk >= projection_week,
+                "floor": eng.get("floor"),
+                "ceiling": eng.get("ceiling"),
+                "forecast": wk >= projection_week and act.get("ppr") is None,
             }
         )
     return points

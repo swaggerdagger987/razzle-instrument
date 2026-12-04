@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS war_messages (
   body TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_theses (
+  user_id INTEGER PRIMARY KEY,
+  thesis_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 """
 
 _DB_LOCK = threading.Lock()
@@ -229,8 +234,13 @@ def sleeper_bytes(path, timeout):
 
 def sleeper_json(path, timeout=20):
     try:
-        return json.loads(sleeper_bytes(path, timeout).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        from razzle.portfolio import cached_sleeper_json
+        return cached_sleeper_json(path, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise SleeperError(exc.code) from exc
+    except Exception as exc:
+        if isinstance(exc, SleeperError):
+            raise
         raise SleeperError(0) from exc
 
 
@@ -884,25 +894,30 @@ def ask_model(question, context):
 
 
 def shell_nav(user, active=None):
-    if not user:
-        screener_cls = ' class="nav-on"' if active == "screener" else ""
-        return (
-            '<nav class="rooms" aria-label="Rooms">'
-            f'<a href="/screener/"{screener_cls}>Screener</a>'
-            '<a href="/">Sign in</a>'
-            "</nav>"
-        )
-
     def item(href, label, key):
         cls = ' class="nav-on"' if active == key else ""
         return f'<a href="{href}"{cls}>{label}</a>'
 
-    war_cls = ' class="nav-on"' if active == "war" else ""
+    theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme">Espresso</button>'
+    if not user:
+        return (
+            '<nav class="rooms" aria-label="Rooms">'
+            + item("/screener/", "Screener", "screener")
+            + item("/lab", "Lab", "lab")
+            + item("/trade", "Trade", "trade")
+            + item("/", "Sign in", "signin")
+            + theme_btn
+            + "</nav>"
+        )
+
     return (
         '<nav class="rooms" aria-label="Rooms">'
         + item("/home", "Home", "home")
         + item("/screener/", "Screener", "screener")
-        + f'<a href="/war-room"{war_cls}>War Room <span class="nav-preview">Preview</span></a>'
+        + item("/lab", "Lab", "lab")
+        + item("/trade", "Trade", "trade")
+        + item("/war-room", "War Room", "war")
+        + theme_btn
         + '<form method="post" action="/logout"><button type="submit">Sign out</button></form>'
         + "</nav>"
     )
@@ -945,6 +960,7 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 {body}
 <p class="watermark">razzle.lol — let's razzle dazzle em baby</p>
 </main>
+<script src="/design/razzle.js"></script>
 </body>
 </html>
 """
@@ -976,14 +992,22 @@ def page_auth(error=None):
     </form>
   </section>
 </div>
-<p class="aside">The screener is open. <a href="/screener/">Go to the screener</a></p>
+<p class="aside">Open instruments (no login required): <a href="/screener/">Screener</a> · <a href="/lab">Comparison Lab</a> · <a href="/trade">Trade Sandbox</a></p>
+<section class="card stripe-green" style="margin-top:16px;">
+  <p class="kicker">Instant Live Walkthrough (Connect Sleeper Directly)</p>
+  <p class="sheet-note">Jump straight into the full Portfolio Desk, Monte Carlo odds, and 6-staff War Room with a live Sleeper league:</p>
+  <div class="quick-connect-row">
+    <form method="post" action="/guest/connect"><input type="hidden" name="username" value="leshk12"><button class="primary" type="submit">Launch Dynasty (leshk12 · TheRealNFL)</button></form>
+    <form method="post" action="/guest/connect"><input type="hidden" name="username" value="gwyontanamobay"><button class="btn-export" type="submit">Launch Redraft (gwyontanamobay · THE HIREMATH OPEN)</button></form>
+  </div>
+</section>
 """
     return layout(
         "Sign in",
         body,
         user=None,
         active="signin",
-        tagline="The fantasy football research lab. Forever free.",
+        tagline="Quantify your gut. Open fantasy valuation instrument.",
     )
 
 
@@ -1185,7 +1209,11 @@ def roster_entries(pids, names):
     return lines
 
 
-def page_home(user, link, choices, snapshot, error=None, engine_result=None, thesis_form=None):
+def page_home(user, link, choices, snapshot, error=None, engine_result=None, thesis_form=None, *, thesis=None, league_intel=None, val_universe=None):
+    from razzle.thesis import UserThesis
+    from razzle.views import render_portfolio_desk, render_thesis_desk
+
+    th = thesis or UserThesis()
     err = f'<p class="error">{h(error)}</p>' if error else ""
     league_saved = bool(link and link.get("league_id"))
     setup_open = "" if league_saved else " open"
@@ -1211,43 +1239,55 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
     form = f"""
 <form method="post" action="/sleeper/lookup">
   <label for="username">Sleeper username</label>
-  <input id="username" name="username" autocomplete="off" required>
+  <input id="username" name="username" autocomplete="off" placeholder="e.g. leshk12 or gwyontanamobay" required>
   <div class="row"><button class="primary" type="submit">Pull {h(str(season))} leagues</button></div>
 </form>
+<div class="quick-connect-row">
+  <form method="post" action="/sleeper/lookup"><input type="hidden" name="username" value="leshk12"><input type="hidden" name="auto_select" value="1"><button type="submit" class="btn-export">Switch to Dynasty (leshk12)</button></form>
+  <form method="post" action="/sleeper/lookup"><input type="hidden" name="username" value="gwyontanamobay"><input type="hidden" name="auto_select" value="1"><button type="submit" class="btn-export">Switch to Redraft (gwyontanamobay)</button></form>
+</div>
 """
     setup = (
         f'<details class="setup-panel card"{setup_open}>'
-        '<summary class="setup-summary">League setup</summary>'
+        '<summary class="setup-summary">League setup &amp; quick switch</summary>'
         '<div class="setup-body">'
         + saved_line
         + form
         + choice_html
         + "</div></details>"
     )
-    league_html = ""
-    if snapshot:
-        mine = set(snapshot.get("mine") or [])
-        my_teams = [team for team in snapshot["teams"] if team["roster_id"] in mine]
-        roster_blocks = "".join(render_roster_panel(team) for team in my_teams)
-        if link and link.get("league_id") and not my_teams:
-            roster_blocks = (
-                '<section class="roster-board card"><p class="hero-note">'
-                "No roster on this league is owned by that Sleeper user.</p></section>"
-            )
-        league_html = (
-            render_engine_odds_hero(engine_result, thesis_form)
-            + render_sleeper_share(snapshot, link)
-            + render_standings(snapshot)
-            + roster_blocks
-        )
+
+    thesis_html = render_thesis_desk(th, h, return_to="/home")
+    if league_intel:
+        desk_html = render_portfolio_desk(league_intel, h)
+        main_blocks = desk_html + thesis_html
     else:
-        league_html = render_engine_odds_hero(engine_result, thesis_form)
-    if link and link.get("league_id") and snapshot is None and not league_html:
-        league_html = render_engine_odds_hero(engine_result, thesis_form)
+        # Show open valuation market board + thesis desk even before connecting a league
+        board_html = ""
+        if val_universe:
+            top_under = sorted(
+                (v for v in (val_universe.get("players") or {}).values() if v.get("mispricingPct") is not None and (v.get("marketValue") or 0) >= 3000),
+                key=lambda x: -(x.get("mispricing") or 0),
+            )[:8]
+            trows = "".join(
+                f'<tr><td><span class="pos {h(p["pos"])}">{h(p["pos"])}</span> '
+                f'<a href="/player?gsis={urllib.parse.quote(p["gsisId"])}"><strong>{h(p["name"])}</strong></a></td>'
+                f'<td>{h(p["team"])}</td><td class="num"><strong>{p["intrinsicValue"]:,}</strong></td>'
+                f'<td class="num">{p["marketValue"]:,}</td>'
+                f'<td class="num"><span class="edge-pill edge-pos">{p["mispricingPct"]:+.1f}%</span></td></tr>'
+                for p in top_under
+            )
+            board_html = (
+                '<section class="card"><p class="kicker">Biggest Football Field Discounts (Your DCF vs Precedent Market)</p>'
+                '<table class="standings"><thead><tr><th>Player</th><th>Team</th><th class="num">Your DCF</th>'
+                f'<th class="num">Market</th><th class="num">Edge</th></tr></thead><tbody>{trows}</tbody></table></section>'
+            )
+        main_blocks = thesis_html + board_html
+
     body = "\n".join([
         err,
         '<div class="home-layout">',
-        league_html or '<section class="home-empty card"><p class="hero-note">Pull a Sleeper league to see your board.</p></section>',
+        main_blocks,
         setup,
         "</div>",
     ])
@@ -1482,14 +1522,33 @@ def _render_skill_tear_sheet(
     sleeper_id="",
     sleeper_rec=None,
     league_snapshot=None,
+    val_universe=None,
+    league_intel=None,
+    thesis=None,
 ):
     from razzle.player_sheet import build_nfl_skill_context, render_tear_sheet
+    from razzle.staff import player_desk_notes
 
     gsis = player.get("gsisId") or ""
     try:
         sidx = load_sleeper_index()
     except SleeperError:
         sidx = None
+
+    val_row = (val_universe.get("players") or {}).get(gsis) if (val_universe and gsis) else None
+    in_league_trades = []
+    if league_intel and (gsis or sleeper_id):
+        for tr in league_intel.get("precedentTrades") or []:
+            if (gsis and gsis in (tr.get("gsisIds") or [])) or (sleeper_id and str(sleeper_id) in (tr.get("sleeperIds") or [])):
+                in_league_trades.append(tr)
+
+    active_nudge = 0.0
+    thesis_summary = []
+    if thesis is not None:
+        thesis_summary = thesis.active_summary()
+        if gsis and gsis in thesis.player_nudges:
+            active_nudge = float(thesis.player_nudges[gsis].get("boost_pct") or 0.0)
+
     ctx = build_nfl_skill_context(
         gsis=gsis,
         season=season,
@@ -1499,6 +1558,10 @@ def _render_skill_tear_sheet(
         season_player=player,
         source=source,
         engine_summary=_engine_summary_for_gsis(gsis) if gsis else None,
+        valuation=val_row,
+        in_league_trades=in_league_trades,
+        active_nudge_pct=active_nudge,
+        thesis_summary=thesis_summary,
         sleeper_id=sleeper_id,
         sleeper_rec=sleeper_rec,
         league_snapshot=league_snapshot,
@@ -1507,15 +1570,14 @@ def _render_skill_tear_sheet(
         catalog_years=nfl_catalog_years(),
         week_pack_loader=_week_pack_loader(season),
     )
+    ctx.staff_notes = player_desk_notes(val_row, ctx.bio, ctx.league_owners, league_intel)
     return render_tear_sheet(ctx, h, sample_badge())
 
 
-def page_player(query, user=None):
+def page_player(query, user=None, *, thesis=None, val_universe=None, league_snapshot=None, league_intel=None):
     from razzle.player_sheet import (
-        build_nfl_skill_context,
         render_college_tear,
         render_sparse_card,
-        render_tear_sheet,
     )
 
     sleeper_id = (query.get("sleeper") or "").strip()
@@ -1524,8 +1586,7 @@ def page_player(query, user=None):
     legacy_name = (query.get("name") or "").strip()
     stats_season, stats_on_disk = nfl_stats_season()
     inner = ""
-    league_snapshot = None
-    if user:
+    if league_snapshot is None and user:
         link = get_link(user["id"])
         if link and link.get("league_id"):
             try:
@@ -1576,6 +1637,9 @@ def page_player(query, user=None):
                             sleeper_id=sleeper_id,
                             sleeper_rec=rec,
                             league_snapshot=league_snapshot,
+                            val_universe=val_universe,
+                            league_intel=league_intel,
+                            thesis=thesis,
                         )
                     elif not gsis:
                         inner = render_empty_card(
@@ -1623,18 +1687,30 @@ def page_player(query, user=None):
                     year,
                     source,
                     league_snapshot=league_snapshot,
+                    val_universe=val_universe,
+                    league_intel=league_intel,
+                    thesis=thesis,
                 )
             else:
                 meta = load_engine_snapshot()
                 eng = (meta.get("players") or {}).get(gsis)
-                if eng:
+                if eng or (val_universe and gsis in (val_universe.get("players") or {})):
+                    vstub = (val_universe.get("players") or {}).get(gsis) or eng or {}
                     stub = {
                         "gsisId": gsis,
-                        "name": eng.get("name") or gsis,
-                        "pos": eng.get("pos") or "",
-                        "team": eng.get("team") or "",
+                        "name": vstub.get("name") or gsis,
+                        "pos": vstub.get("pos") or "",
+                        "team": vstub.get("team") or "",
                     }
-                    inner = _render_skill_tear_sheet(stub, year, source, league_snapshot=league_snapshot)
+                    inner = _render_skill_tear_sheet(
+                        stub,
+                        year,
+                        source,
+                        league_snapshot=league_snapshot,
+                        val_universe=val_universe,
+                        league_intel=league_intel,
+                        thesis=thesis,
+                    )
                 else:
                     inner = render_empty_card(
                         gsis,
@@ -1696,7 +1772,15 @@ def page_player(query, user=None):
             else:
                 source = (pack or {}).get("source") or ""
                 inner = "".join(
-                    _render_skill_tear_sheet(player, stats_season, source, league_snapshot=league_snapshot)
+                    _render_skill_tear_sheet(
+                        player,
+                        stats_season,
+                        source,
+                        league_snapshot=league_snapshot,
+                        val_universe=val_universe,
+                        league_intel=league_intel,
+                        thesis=thesis,
+                    )
                     for player in found
                 )
     else:
@@ -1891,6 +1975,86 @@ def get_choices(user_id):
     return [dict(row) for row in rows]
 
 
+def load_user_thesis(user, handler=None):
+    from razzle.thesis import UserThesis
+
+    if user:
+        with DB() as conn:
+            row = conn.execute("SELECT thesis_json FROM user_theses WHERE user_id = ?", (user["id"],)).fetchone()
+        if row and row["thesis_json"]:
+            return UserThesis.from_json(row["thesis_json"])
+    if handler is not None:
+        raw_cookie = cookies_of(handler).get("razzle_thesis")
+        if raw_cookie:
+            try:
+                return UserThesis.from_json(urllib.parse.unquote(raw_cookie))
+            except Exception:
+                pass
+    return UserThesis()
+
+
+def save_user_thesis(user, thesis):
+    if user:
+        with DB() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_theses (user_id, thesis_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                  thesis_json = excluded.thesis_json,
+                  updated_at = excluded.updated_at
+                """,
+                (user["id"], thesis.to_json(), now()),
+            )
+
+
+def thesis_cookie_header(thesis):
+    val = urllib.parse.quote(thesis.to_json(), safe="")
+    return ("Set-Cookie", f"razzle_thesis={val}; SameSite=Lax; Path=/; Max-Age=2592000")
+
+
+def resolve_user_context(user, handler=None, *, need_intel=False):
+    """Return (thesis, link, snapshot, scoring, val_universe, league_intel, sidx)."""
+    from razzle.portfolio import build_league_intelligence
+    from razzle.scoring import compile_sleeper_scoring
+    from razzle.valuation import compute_valuations
+
+    thesis = load_user_thesis(user, handler)
+    link = get_link(user["id"]) if user else None
+    snapshot = None
+    scoring = None
+    if link and link.get("league_id"):
+        try:
+            snapshot = build_snapshot(link)
+            scoring = compile_sleeper_scoring(snapshot.get("league"))
+            # Sync thesis superflex/mode defaults to connected league unless user explicitly toggled
+            thesis.superflex = scoring.is_superflex
+        except (SleeperError, OSError, ValueError, TypeError, KeyError):
+            snapshot = None
+            scoring = None
+    try:
+        sidx = load_sleeper_index()
+    except SleeperError:
+        sidx = None
+
+    val_universe = compute_valuations(thesis, scoring, sleeper_index=sidx)
+    league_intel = None
+    if need_intel and snapshot:
+        state = _safe_state() or {}
+        cur_wk = int(state.get("week") or 13)
+        try:
+            league_intel = build_league_intelligence(
+                snapshot,
+                sidx,
+                val_universe,
+                current_week=cur_wk,
+                draws=thesis.draws,
+            )
+        except Exception:
+            league_intel = None
+    return thesis, link, snapshot, scoring, val_universe, league_intel, sidx
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
@@ -1899,6 +2063,18 @@ class Handler(BaseHTTPRequestHandler):
         data = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        for key, value in extra or []:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, code, payload, extra=None):
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
@@ -1946,10 +2122,123 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_html(200, self.home_html(user))
             return
+        if path == "/api/valuations.json":
+            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False)
+            compact = {
+                gid: {
+                    "intrinsicValue": v["intrinsicValue"],
+                    "marketValue": v["marketValue"],
+                    "compsValue": v["compsValue"],
+                    "costValue": v["costValue"],
+                    "mispricingPct": v["mispricingPct"],
+                    "leverageScore": v["leverage"]["score"],
+                    "thesisPpg": v["thesisPpg"],
+                    "weeklySd": v["weeklySd"],
+                    "titleOddsPp": v.get("engineTitlePp"),
+                }
+                for gid, v in (val_u.get("players") or {}).items()
+            }
+            self.send_json(
+                200,
+                {
+                    "mode": val_u.get("mode"),
+                    "superflex": val_u.get("superflex"),
+                    "thesis": thesis.active_summary(),
+                    "scoring": val_u.get("scoring"),
+                    "players": compact,
+                },
+            )
+            return
+        if path == "/lab":
+            from razzle.lab import render_lab_page
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False)
+            body = render_lab_page(val_u, params, thesis.active_summary(), h)
+            self.send_html(
+                200,
+                layout(
+                    "Comparison Lab",
+                    body,
+                    user=user,
+                    active="lab",
+                    page="page-lab",
+                    extra_head='<link rel="stylesheet" href="/player.css">',
+                ),
+            )
+            return
+        if path == "/trade":
+            from razzle.portfolio import evaluate_trade_sandbox
+            from razzle.staff import trade_desk_notes
+            from razzle.views import render_trade_sandbox_page
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, intel, sidx = resolve_user_context(user, self, need_intel=bool(user))
+            side_a = [params.get(k) for k in ("a1", "a2", "a3") if params.get(k)]
+            side_b = [params.get(k) for k in ("b1", "b2", "b3") if params.get(k)]
+            # Default illustrative comparison if user hasn't picked sides yet
+            if not side_a and not side_b:
+                chase = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Ja'Marr Chase"), "")
+                jsn = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Jaxon Smith-Njigba"), "")
+                if chase and jsn:
+                    side_a = [chase]
+                    side_b = [jsn]
+                    params["a1"], params["b1"] = chase, jsn
+            try:
+                ta_rid = int(params["team_a"]) if params.get("team_a") else None
+                tb_rid = int(params["team_b"]) if params.get("team_b") else None
+            except (TypeError, ValueError):
+                ta_rid = tb_rid = None
+            if intel and intel.get("teams") and (ta_rid is None or tb_rid is None):
+                teams_list = intel["teams"]
+                if ta_rid is None:
+                    ta_rid = int((intel.get("mine") or teams_list[0])["roster_id"])
+                    params["team_a"] = str(ta_rid)
+                if tb_rid is None:
+                    other = next((t for t in teams_list if int(t["roster_id"]) != ta_rid), None)
+                    if other:
+                        tb_rid = int(other["roster_id"])
+                        params["team_b"] = str(tb_rid)
+            trade_eval = evaluate_trade_sandbox(
+                side_a_keys=side_a,
+                side_b_keys=side_b,
+                val_universe=val_u,
+                league_intel=intel,
+                team_a_rid=ta_rid,
+                team_b_rid=tb_rid,
+                sleeper_index=sidx,
+            )
+            notes = trade_desk_notes(trade_eval, intel)
+            body = render_trade_sandbox_page(val_u, intel, trade_eval, notes, params, thesis.active_summary(), h)
+            self.send_html(
+                200,
+                layout(
+                    "Trade Sandbox",
+                    body,
+                    user=user,
+                    active="trade",
+                    page="page-trade",
+                    extra_head='<link rel="stylesheet" href="/player.css">',
+                ),
+            )
+            return
         if path == "/player":
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            self.send_html(200, page_player(params, user=user))
+            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=bool(user))
+            self.send_html(
+                200,
+                page_player(
+                    params,
+                    user=user,
+                    thesis=thesis,
+                    val_universe=val_u,
+                    league_snapshot=snap,
+                    league_intel=intel,
+                ),
+            )
             return
         if path == "/war-room":
             if not user:
@@ -1980,6 +2269,15 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
             self.redirect("/", [self.clear_cookie()])
             return
+        if path == "/guest/connect":
+            self.post_guest_connect(form)
+            return
+        if path == "/engine/thesis":
+            self.post_engine_thesis(user, form)
+            return
+        if path == "/thesis/nudge":
+            self.post_engine_thesis(user, form)
+            return
         if not user:
             self.redirect("/")
             return
@@ -1992,13 +2290,46 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/war-room":
             self.post_war(user, form)
             return
-        if path == "/engine/thesis":
-            self.post_engine_thesis(user, form)
-            return
         self.send_html(404, layout("Missing", "<p>That page is not here.</p>", user=user))
 
     def post_engine_thesis(self, user, form):
-        self.send_html(200, self.home_html(user, thesis_form=form))
+        from razzle.thesis import thesis_from_form
+
+        current = load_user_thesis(user, self)
+        updated = thesis_from_form(form or {}, current)
+        if user:
+            save_user_thesis(user, updated)
+        return_to = (form.get("return_to") or "").strip()
+        if not return_to.startswith("/") or return_to.startswith("//"):
+            return_to = "/home" if user else "/screener/"
+        self.redirect(return_to, [thesis_cookie_header(updated)])
+
+    def post_guest_connect(self, form):
+        """One-click live session + Sleeper league connect for instant walkthroughs."""
+        username = clean_username(form.get("username"))
+        if not username:
+            self.redirect("/")
+            return
+        email = f"{username.lower()}@razzle.local"
+        with DB() as conn:
+            row = conn.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
+            if row:
+                user_id = row["id"]
+            else:
+                salt, digest = hash_password(secrets.token_hex(16))
+                cur = conn.execute(
+                    "INSERT INTO users (email, salt, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                    (email, salt, digest, now()),
+                )
+                user_id = cur.lastrowid
+            token = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+                (token, user_id, now()),
+            )
+        user = {"id": user_id, "email": email}
+        self._connect_sleeper_user(user, username, auto_select=True)
+        self.redirect("/home", [self.session_cookie(token)])
 
     def post_register(self, form):
         email = clean_email(form.get("email"))
@@ -2045,11 +2376,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         self.redirect("/home", [self.session_cookie(token)])
 
-    def post_lookup(self, user, form):
-        username = clean_username(form.get("username"))
-        if not username:
-            self.send_html(400, self.home_html(user, error="Enter a Sleeper username."))
-            return
+    def _connect_sleeper_user(self, user, username, *, auto_select=False):
         try:
             payload = sleeper_json("/user/" + urllib.parse.quote(username))
             if not isinstance(payload, dict) or not payload.get("user_id"):
@@ -2061,10 +2388,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(leagues, list):
                 raise SleeperError(0)
         except SleeperError as exc:
-            message = "Sleeper has no user by that name." if exc.code == 404 else "Sleeper did not answer."
-            self.send_html(400, self.home_html(user, error=message))
-            return
+            return None, ("Sleeper has no user by that name." if exc.code == 404 else "Sleeper did not answer.")
+
         choices = []
+        league_types = {}
         for league in leagues:
             if not isinstance(league, dict):
                 continue
@@ -2072,13 +2399,14 @@ class Handler(BaseHTTPRequestHandler):
             name = str(league.get("name") or "").strip() or ("League " + league_id)
             if league_id:
                 choices.append((league_id, name))
+                league_types[league_id] = int((league.get("settings") or {}).get("type") or 0)
         with DB() as conn:
             existing = conn.execute(
                 "SELECT league_id FROM sleeper_links WHERE user_id = ?", (user["id"],)
             ).fetchone()
             keep = existing["league_id"] if existing else None
             if keep not in {item[0] for item in choices}:
-                keep = None
+                keep = choices[0][0] if (choices and (auto_select or len(choices) == 1)) else None
             kept_name = None
             if keep:
                 for league_id, name in choices:
@@ -2101,6 +2429,23 @@ class Handler(BaseHTTPRequestHandler):
                 "INSERT INTO league_choices (user_id, league_id, name) VALUES (?, ?, ?)",
                 [(user["id"], league_id, name) for league_id, name in choices],
             )
+        # Auto-sync user thesis mode (dynasty vs redraft) when auto-selecting a league
+        if keep and keep in league_types:
+            th = load_user_thesis(user, self)
+            th.mode = "dynasty" if league_types[keep] == 2 else "redraft"
+            save_user_thesis(user, th)
+        return choices, None
+
+    def post_lookup(self, user, form):
+        username = clean_username(form.get("username"))
+        if not username:
+            self.send_html(400, self.home_html(user, error="Enter a Sleeper username."))
+            return
+        auto_sel = form.get("auto_select") == "1"
+        choices, err = self._connect_sleeper_user(user, username, auto_select=auto_sel)
+        if err:
+            self.send_html(400, self.home_html(user, error=err))
+            return
         if not choices:
             self.send_html(
                 200,
@@ -2136,26 +2481,19 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/home")
 
     def home_html(self, user, error=None, thesis_form=None):
-        link = get_link(user["id"])
         choices = get_choices(user["id"])
-        snapshot = None
-        if link and link.get("league_id") and not error:
-            try:
-                snapshot = build_snapshot(link)
-            except SleeperError:
-                error = "Sleeper did not return this league. " + ODDS_MISSING
-            except (OSError, ValueError, TypeError, KeyError):
-                error = "Sleeper did not return this league. " + ODDS_MISSING
-        default_form = thesis_form or {"team": "HOU", "def_z": "2", "draws": "10000"}
-        engine_result = run_engine_for_form(default_form)
+        thesis, link, snapshot, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=not error)
+        if link and link.get("league_id") and snapshot is None and not error:
+            error = "Sleeper did not return this league. " + ODDS_MISSING
         return page_home(
             user,
             link,
             choices,
             snapshot,
             error=error,
-            engine_result=engine_result,
-            thesis_form=default_form,
+            thesis=thesis,
+            league_intel=intel,
+            val_universe=val_u,
         )
 
     def war_messages(self, user_id):
@@ -2172,53 +2510,42 @@ class Handler(BaseHTTPRequestHandler):
         return list(reversed([dict(row) for row in rows]))
 
     def war_html(self, user, banner=None):
-        link = get_link(user["id"])
-        snapshot = None
-        if link and link.get("league_id"):
-            try:
-                snapshot = build_snapshot(link)
-            except (SleeperError, OSError, ValueError, TypeError, KeyError):
-                snapshot = None
-        preview = war_preview_messages(link, snapshot)
-        key = (os.environ.get("RAZZLE_MODEL_KEY") or "").strip()
-        live = self.war_messages(user["id"]) if key else []
-        return page_war(user, preview, live_messages=live, banner=banner)
+        from razzle.staff import build_war_room_briefing
+        from razzle.views import render_live_war_room
+
+        thesis, link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=True)
+        briefing = build_war_room_briefing(intel, val_u, thesis.active_summary())
+        history = self.war_messages(user["id"])
+        league_name = (link.get("league_name") or "") if link else ""
+        body = render_live_war_room(briefing, history, h, banner=banner, league_name=league_name)
+        return layout("War Room", body, user=user, war=True, active="war", page="page-war")
 
     def post_war(self, user, form):
+        from razzle.staff import answer_war_room
+
         question = (form.get("question") or "").strip()
         if not question:
             self.redirect("/war-room")
             return
         question = question[:2000]
-        key = (os.environ.get("RAZZLE_MODEL_KEY") or "").strip()
-        if not key:
-            self.redirect("/war-room")
-            return
-        link = get_link(user["id"])
-        if not link or not link.get("league_id"):
-            context = "No Sleeper league is saved for this account."
-            reply, ok = ask_model(question, context)
-        else:
-            try:
-                snapshot = build_snapshot(link)
-            except SleeperError:
-                self.send_html(
-                    200,
-                    self.war_html(user, banner="The league did not load, so the room did not answer."),
-                )
-                return
-            reply, ok = ask_model(question, context_from(snapshot, link))
-        if not ok and reply == KEY_MISSING:
-            reply = KEY_MISSING
+        thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=True)
+        replies = answer_war_room(
+            question,
+            val_universe=val_u,
+            league_intel=intel,
+            thesis_summary=thesis.active_summary(),
+        )
         with DB() as conn:
             conn.execute(
                 "INSERT INTO war_messages (user_id, role, body, created_at) VALUES (?, ?, ?, ?)",
                 (user["id"], "you", question, now()),
             )
-            conn.execute(
-                "INSERT INTO war_messages (user_id, role, body, created_at) VALUES (?, ?, ?, ?)",
-                (user["id"], "room", reply, now()),
-            )
+            for rep in replies:
+                role_key = f"{rep.get('staff', 'Razzle')}|{rep.get('tone', 'razzle')}"
+                conn.execute(
+                    "INSERT INTO war_messages (user_id, role, body, created_at) VALUES (?, ?, ?, ?)",
+                    (user["id"], role_key, rep.get("body") or "", now()),
+                )
         self.redirect("/war-room")
 
     def serve_static(self, path):

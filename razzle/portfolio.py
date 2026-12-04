@@ -1,0 +1,775 @@
+"""Sleeper Portfolio Desk: TTL caching, real-league Monte Carlo, Bureau profiles, precedent trades, and Trade Sandbox."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from razzle.market import norm_name, pick_market_value
+from razzle.scoring import LeagueScoring, compile_sleeper_scoring
+
+ROOT = Path(__file__).resolve().parents[1]
+SLEEPER_CACHE_DIR = ROOT / "data" / "sleeper_cache"
+SLEEPER_TTL = 300  # 5 minutes
+
+_LOCK = threading.Lock()
+_MEM_SLEEPER: dict[str, tuple[float, Any]] = {}
+
+
+def cached_sleeper_json(path: str, *, ttl: int = SLEEPER_TTL, timeout: int = 18) -> Any:
+    """Fetch a Sleeper API JSON path with memory + disk TTL cache."""
+    now_ts = time.time()
+    with _LOCK:
+        hit = _MEM_SLEEPER.get(path)
+        if hit and (now_ts - hit[0]) < ttl:
+            return hit[1]
+
+    SLEEPER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = path.strip("/").replace("/", "_") + ".json"
+    disk_path = SLEEPER_CACHE_DIR / safe_name
+
+    if disk_path.is_file() and (now_ts - disk_path.stat().st_mtime) < ttl:
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            with _LOCK:
+                _MEM_SLEEPER[path] = (now_ts, data)
+            return data
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    url = "https://api.sleeper.app/v1" + path
+    req = urllib.request.Request(url, headers={"User-Agent": "razzle-instrument/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        data = json.loads(raw.decode("utf-8"))
+        tmp = disk_path.with_suffix(".tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(disk_path)
+    except Exception:
+        if disk_path.is_file():
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+        else:
+            raise
+
+    with _LOCK:
+        _MEM_SLEEPER[path] = (now_ts, data)
+    return data
+
+
+def _resolve_val(
+    sleeper_id: str,
+    sleeper_index: dict[str, dict[str, Any]] | None,
+    val_universe: dict[str, Any],
+) -> dict[str, Any] | None:
+    sid = str(sleeper_id)
+    by_sid = val_universe.get("bySleeper") or {}
+    if sid in by_sid:
+        return by_sid[sid]
+    rec = (sleeper_index or {}).get(sid) or {}
+    gid = rec.get("gsis_id") or ""
+    if gid and gid in (val_universe.get("players") or {}):
+        return val_universe["players"][gid]
+    nm = norm_name(rec.get("name") or "")
+    if nm and nm in (val_universe.get("byName") or {}):
+        return val_universe["byName"][nm]
+    return None
+
+
+def optimal_lineup_stats(
+    player_ids: list[str],
+    scoring: LeagueScoring,
+    sleeper_index: dict[str, dict[str, Any]] | None,
+    val_universe: dict[str, Any],
+) -> tuple[float, float, list[dict[str, Any]]]:
+    """Select optimal starting lineup by projected PPG under league slots; return (mu, sd, starters)."""
+    candidates = []
+    for pid in player_ids:
+        v = _resolve_val(pid, sleeper_index, val_universe)
+        rec = (sleeper_index or {}).get(str(pid)) or {}
+        pos = (v.get("pos") if v else rec.get("position") or "").upper()
+        if pos not in ("QB", "RB", "WR", "TE"):
+            continue
+        inj = str(rec.get("injury_status") or "").lower()
+        avail = 0.0 if inj in ("out", "ir", "pup", "sus") else (0.55 if inj == "doubtful" else (0.85 if inj == "questionable" else 1.0))
+        ppg = (float(v["thesisPpg"]) if v else 4.5) * avail
+        sd = float(v["weeklySd"]) if v else 3.2
+        candidates.append(
+            {
+                "sleeperId": str(pid),
+                "gsisId": v["gsisId"] if v else "",
+                "name": v["name"] if v else rec.get("name") or f"id {pid}",
+                "pos": pos,
+                "ppg": ppg,
+                "sd": sd,
+                "intrinsic": v["intrinsicValue"] if v else 150,
+                "market": v["marketValue"] if v else None,
+            }
+        )
+
+    candidates.sort(key=lambda x: -x["ppg"])
+    used: set[str] = set()
+    chosen: list[dict[str, Any]] = []
+
+    def pick_slots(allowed: tuple[str, ...], count: int) -> None:
+        picked = 0
+        for c in candidates:
+            if picked >= count:
+                break
+            if c["sleeperId"] in used or c["pos"] not in allowed:
+                continue
+            used.add(c["sleeperId"])
+            chosen.append(c)
+            picked += 1
+
+    slots = scoring.starting_slots
+    pick_slots(("QB",), slots.get("QB", 1))
+    pick_slots(("RB",), slots.get("RB", 2))
+    pick_slots(("WR",), slots.get("WR", 2))
+    pick_slots(("TE",), slots.get("TE", 1))
+    pick_slots(("WR", "TE"), slots.get("REC_FLEX", 0))
+    pick_slots(("RB", "WR", "TE"), slots.get("FLEX", 1))
+    pick_slots(("QB", "RB", "WR", "TE"), slots.get("SUPER_FLEX", 0))
+
+    # Add baseline contribution for K/DEF if league uses them so totals look realistic
+    extra_mu = 0.0
+    extra_var = 0.0
+    if slots.get("K", 0):
+        extra_mu += 8.2 * slots["K"]
+        extra_var += (3.8 ** 2) * slots["K"]
+    if slots.get("DEF", 0):
+        extra_mu += 7.8 * slots["DEF"]
+        extra_var += (4.5 ** 2) * slots["DEF"]
+
+    mu = sum(c["ppg"] for c in chosen) + extra_mu
+    var = sum((c["sd"] ** 2) for c in chosen) + extra_var
+    return round(mu, 2), round(math.sqrt(max(16.0, var)), 2), chosen
+
+
+def _xorshift32(seed: int):
+    state = seed & 0xFFFFFFFF or 20261204
+    while True:
+        state ^= (state << 13) & 0xFFFFFFFF
+        state ^= (state >> 17) & 0xFFFFFFFF
+        state ^= (state << 5) & 0xFFFFFFFF
+        yield state / 4294967296.0
+
+
+def simulate_league_odds(
+    teams_state: list[dict[str, Any]],
+    *,
+    remaining_matchups: list[list[tuple[int, int]]],
+    playoff_teams: int = 6,
+    draws: int = 2000,
+    seed: int = 20261204,
+) -> dict[int, dict[str, float]]:
+    """Deterministic Monte Carlo simulation of remaining regular season + playoffs."""
+    if not teams_state:
+        return {}
+    rids = [int(t["roster_id"]) for t in teams_state]
+    mu_map = {int(t["roster_id"]): max(40.0, float(t.get("weeklyMu") or 90.0)) for t in teams_state}
+    sd_map = {int(t["roster_id"]): max(8.0, float(t.get("weeklySd") or 18.0)) for t in teams_state}
+    base_w = {int(t["roster_id"]): int(t.get("wins") or 0) for t in teams_state}
+    base_pf = {int(t["roster_id"]): float(t.get("pf") or 0.0) for t in teams_state}
+
+    rng = _xorshift32(seed)
+
+    def randn() -> float:
+        u1 = max(1e-9, next(rng))
+        u2 = next(rng)
+        return math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
+
+    def score_team(rid: int) -> float:
+        return max(20.0, mu_map[rid] + sd_map[rid] * randn())
+
+    title_wins = {rid: 0 for rid in rids}
+    playoff_apps = {rid: 0 for rid in rids}
+    total_wins = {rid: 0.0 for rid in rids}
+    n_playoffs = max(2, min(len(rids), int(playoff_teams or 6)))
+
+    for _ in range(draws):
+        w = dict(base_w)
+        pf = dict(base_pf)
+        for pairs in remaining_matchups:
+            for a, b in pairs:
+                sa = score_team(a)
+                sb = score_team(b)
+                pf[a] += sa
+                pf[b] += sb
+                if sa >= sb:
+                    w[a] += 1
+                else:
+                    w[b] += 1
+
+        ranked = sorted(rids, key=lambda r: (w[r], pf[r]), reverse=True)
+        for r in rids:
+            total_wins[r] += w[r]
+        seeds = ranked[:n_playoffs]
+        for r in seeds:
+            playoff_apps[r] += 1
+
+        # Playoff bracket simulation
+        if n_playoffs >= 6:
+            # 6-team bracket: #1 & #2 get R1 bye; #3 vs #6, #4 vs #5
+            qf1 = seeds[2] if score_team(seeds[2]) >= score_team(seeds[5]) else seeds[5]
+            qf2 = seeds[3] if score_team(seeds[3]) >= score_team(seeds[4]) else seeds[4]
+            sf1 = seeds[0] if score_team(seeds[0]) >= score_team(qf2) else qf2
+            sf2 = seeds[1] if score_team(seeds[1]) >= score_team(qf1) else qf1
+            champ = sf1 if score_team(sf1) >= score_team(sf2) else sf2
+        elif n_playoffs >= 4:
+            sf1 = seeds[0] if score_team(seeds[0]) >= score_team(seeds[3]) else seeds[3]
+            sf2 = seeds[1] if score_team(seeds[1]) >= score_team(seeds[2]) else seeds[2]
+            champ = sf1 if score_team(sf1) >= score_team(sf2) else sf2
+        else:
+            champ = seeds[0] if score_team(seeds[0]) >= score_team(seeds[1]) else seeds[1]
+        title_wins[champ] += 1
+
+    out: dict[int, dict[str, float]] = {}
+    for r in rids:
+        out[r] = {
+            "titlePct": round(100.0 * title_wins[r] / draws, 1),
+            "playoffPct": round(100.0 * playoff_apps[r] / draws, 1),
+            "expWins": round(total_wins[r] / draws, 1),
+        }
+    return out
+
+
+def _build_remaining_schedule(
+    league_id: str,
+    roster_ids: list[int],
+    current_week: int,
+    playoff_start: int,
+) -> list[list[tuple[int, int]]]:
+    """Fetch scheduled matchups for remaining regular-season weeks (or synthesize round-robin)."""
+    weeks = list(range(max(1, current_week), max(1, playoff_start)))
+    if not weeks:
+        return []
+    schedule: list[list[tuple[int, int]]] = []
+    found: dict[int, Any] = {}
+
+    def _one(w: int):
+        try:
+            return w, cached_sleeper_json(f"/league/{league_id}/matchups/{w}", ttl=900)
+        except Exception:
+            return w, None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for w, payload in pool.map(_one, weeks):
+            found[w] = payload
+
+    for idx, w in enumerate(weeks):
+        games = found.get(w)
+        pairs: list[tuple[int, int]] = []
+        if isinstance(games, list):
+            by_mid: dict[int, list[int]] = {}
+            for g in games:
+                if isinstance(g, dict) and g.get("matchup_id") is not None and g.get("roster_id") is not None:
+                    by_mid.setdefault(int(g["matchup_id"]), []).append(int(g["roster_id"]))
+            for rlist in by_mid.values():
+                if len(rlist) == 2:
+                    pairs.append((rlist[0], rlist[1]))
+        if not pairs and len(roster_ids) >= 2:
+            # Deterministic round-robin rotation fallback
+            rot = roster_ids[idx % len(roster_ids) :] + roster_ids[: idx % len(roster_ids)]
+            for i in range(0, len(rot) - 1, 2):
+                pairs.append((rot[i], rot[i + 1]))
+        if pairs:
+            schedule.append(pairs)
+    return schedule
+
+
+def _fetch_transactions_summary(
+    league_id: str,
+    max_week: int,
+    roster_labels: dict[int, str],
+    sleeper_index: dict[str, dict[str, Any]] | None,
+    val_universe: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, int]]]:
+    """Fetch completed trades & activity counts across weeks 1..max_week."""
+    weeks = list(range(1, max(2, min(18, max_week + 1))))
+    activity: dict[int, dict[str, int]] = {rid: {"trades": 0, "waivers": 0} for rid in roster_labels}
+    trades: list[dict[str, Any]] = []
+    market_idx = val_universe.get("marketIndex") or {}
+
+    def _one(w: int):
+        try:
+            return w, cached_sleeper_json(f"/league/{league_id}/transactions/{w}", ttl=900)
+        except Exception:
+            return w, []
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_one, weeks))
+
+    for wk, txs in results:
+        if not isinstance(txs, list):
+            continue
+        for t in txs:
+            if not isinstance(t, dict) or t.get("status") != "complete":
+                continue
+            ttype = t.get("type")
+            rids = [int(r) for r in (t.get("roster_ids") or []) if r is not None]
+            if ttype in ("waiver", "free_agent"):
+                for r in rids:
+                    if r in activity:
+                        activity[r]["waivers"] += 1
+            elif ttype == "trade":
+                for r in rids:
+                    if r in activity:
+                        activity[r]["trades"] += 1
+                sides: dict[int, list[dict[str, Any]]] = {r: [] for r in rids}
+                adds = t.get("adds") or {}
+                for pid, to_rid in adds.items():
+                    rid = int(to_rid)
+                    v = _resolve_val(str(pid), sleeper_index, val_universe)
+                    rec = (sleeper_index or {}).get(str(pid)) or {}
+                    sides.setdefault(rid, []).append(
+                        {
+                            "kind": "player",
+                            "sleeperId": str(pid),
+                            "gsisId": v["gsisId"] if v else "",
+                            "name": v["name"] if v else rec.get("name") or f"id {pid}",
+                            "intrinsic": v["intrinsicValue"] if v else 0,
+                            "market": v["marketValue"] if v and v.get("marketValue") else 0,
+                        }
+                    )
+                for dp in t.get("draft_picks") or []:
+                    to_rid = int(dp.get("owner_id") or 0)
+                    season = str(dp.get("season") or "2027")
+                    rnd = int(dp.get("round") or 1)
+                    if rnd > 5:
+                        continue  # skip startup draft slot swaps
+                    pv = pick_market_value(market_idx, season, rnd, "Mid")
+                    sides.setdefault(to_rid, []).append(
+                        {
+                            "kind": "pick",
+                            "name": f"{season} Rd {rnd}",
+                            "intrinsic": pv,
+                            "market": pv,
+                        }
+                    )
+                non_empty = [(r, items) for r, items in sides.items() if items]
+                if len(non_empty) >= 2:
+                    (r1, s1), (r2, s2) = non_empty[0], non_empty[1]
+                    t1_int = sum(x["intrinsic"] for x in s1)
+                    t2_int = sum(x["intrinsic"] for x in s2)
+                    t1_mkt = sum(x["market"] for x in s1)
+                    t2_mkt = sum(x["market"] for x in s2)
+                    s1_txt = ", ".join(x["name"] for x in s1[:4])
+                    s2_txt = ", ".join(x["name"] for x in s2[:4])
+                    diff_int = t1_int - t2_int
+                    trades.append(
+                        {
+                            "week": wk,
+                            "teamA": roster_labels.get(r1, f"Roster {r1}"),
+                            "teamB": roster_labels.get(r2, f"Roster {r2}"),
+                            "sideA": s1,
+                            "sideB": s2,
+                            "sideAIntrinsic": t1_int,
+                            "sideBIntrinsic": t2_int,
+                            "sideAMarket": t1_mkt,
+                            "sideBMarket": t2_mkt,
+                            "summary": f"{roster_labels.get(r1, r1)} got {s1_txt} ⇄ {roster_labels.get(r2, r2)} got {s2_txt}",
+                            "deltaLabel": f"DCF {t1_int:,} vs {t2_int:,} · Mkt {t1_mkt:,} vs {t2_mkt:,}",
+                            "gsisIds": [x["gsisId"] for x in (s1 + s2) if x.get("gsisId")],
+                            "sleeperIds": [x["sleeperId"] for x in (s1 + s2) if x.get("sleeperId")],
+                            "diffIntrinsic": diff_int,
+                        }
+                    )
+
+    trades.sort(key=lambda x: -x["week"])
+    return trades, activity
+
+
+def build_league_intelligence(
+    snapshot: dict[str, Any],
+    sleeper_index: dict[str, dict[str, Any]] | None,
+    val_universe: dict[str, Any],
+    *,
+    current_week: int = 13,
+    draws: int = 2000,
+) -> dict[str, Any]:
+    """Build full Sleeper Portfolio Desk, Monte Carlo Odds, Bureau profiles, precedent trades, and roster flags."""
+    league = snapshot.get("league") or {}
+    league_id = str(league.get("league_id") or "")
+    scoring = compile_sleeper_scoring(league)
+    market_idx = val_universe.get("marketIndex") or {}
+
+    # Traded future picks (for dynasty portfolio net worth)
+    try:
+        traded_picks = cached_sleeper_json(f"/league/{league_id}/traded_picks", ttl=900) or []
+    except Exception:
+        traded_picks = []
+
+    roster_ids = [int(t["roster_id"]) for t in (snapshot.get("teams") or [])]
+    roster_labels = {int(t["roster_id"]): t.get("label") or f"Roster {t['roster_id']}" for t in (snapshot.get("teams") or [])}
+
+    # Estimate each team's owned 2027-2028 R1-R3 picks in dynasty
+    pick_counts: dict[int, list[dict[str, Any]]] = {rid: [] for rid in roster_ids}
+    if scoring.is_dynasty:
+        # Start with baseline 2027 & 2028 Rd 1-3 owned by each roster, then apply traded_picks
+        owned: dict[tuple[str, int, int], int] = {}
+        for yr in ("2027", "2028"):
+            for rnd in (1, 2, 3):
+                for orig_rid in roster_ids:
+                    owned[(yr, rnd, orig_rid)] = orig_rid
+        for tp in traded_picks:
+            if not isinstance(tp, dict):
+                continue
+            yr = str(tp.get("season") or "")
+            rnd = int(tp.get("round") or 0)
+            orig = int(tp.get("roster_id") or 0)
+            owner = int(tp.get("owner_id") or 0)
+            if (yr, rnd, orig) in owned and owner in pick_counts:
+                owned[(yr, rnd, orig)] = owner
+        for (yr, rnd, _orig), owner in owned.items():
+            pv = pick_market_value(market_idx, yr, rnd, "Mid")
+            pick_counts[owner].append({"season": yr, "round": rnd, "label": f"{yr} Rd {rnd}", "value": pv})
+
+    precedent_trades, activity = _fetch_transactions_summary(
+        league_id, current_week, roster_labels, sleeper_index, val_universe
+    )
+
+    teams_enriched = []
+    for team in snapshot.get("teams") or []:
+        rid = int(team["roster_id"])
+        rec_str = str(team.get("record") or "0-0")
+        parts = rec_str.split("-")
+        wins = int(parts[0]) if parts and parts[0].isdigit() else 0
+        losses = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        pf = float(team.get("pf") or 0.0)
+
+        all_entries = (team.get("starters") or []) + (team.get("bench") or [])
+        pids = [str(e[0]) for e in all_entries if isinstance(e, tuple) and e[0]]
+
+        mu, sd, opt_starters = optimal_lineup_stats(pids, scoring, sleeper_index, val_universe)
+
+        # Portfolio Valuation (Players + Future Picks)
+        player_intrinsic = 0
+        player_market = 0
+        ages = []
+        assets = []
+        for pid in pids:
+            v = _resolve_val(pid, sleeper_index, val_universe)
+            srec = (sleeper_index or {}).get(pid) or {}
+            if v:
+                player_intrinsic += int(v["intrinsicValue"])
+                if v.get("marketValue"):
+                    player_market += int(v["marketValue"])
+                if v.get("age"):
+                    ages.append(float(v["age"]))
+                assets.append(
+                    {
+                        "sleeperId": pid,
+                        "gsisId": v["gsisId"],
+                        "name": v["name"],
+                        "pos": v["pos"],
+                        "team": v["team"],
+                        "age": v["age"],
+                        "intrinsic": v["intrinsicValue"],
+                        "market": v.get("marketValue"),
+                        "mispricing": v.get("mispricing"),
+                        "mispricingPct": v.get("mispricingPct"),
+                        "signal": v.get("signal"),
+                        "ppg": v["thesisPpg"],
+                        "injury": srec.get("injury_status") or "",
+                    }
+                )
+        assets.sort(key=lambda x: -x["intrinsic"])
+        picks_val = sum(p["value"] for p in pick_counts.get(rid, []))
+        tot_intrinsic = player_intrinsic + picks_val
+        tot_market = player_market + picks_val
+        avg_age = round(sum(ages) / len(ages), 1) if ages else 26.0
+
+        act = activity.get(rid, {"trades": 0, "waivers": 0})
+        games_played = max(1, wins + losses)
+        win_pct = wins / games_played
+        # Bureau archetype & pressure score (0..100)
+        if act["trades"] >= 3:
+            archetype = "AGGRESSIVE"
+        elif scoring.is_dynasty and avg_age <= 24.8 and win_pct < 0.45:
+            archetype = "REBUILDING"
+        elif win_pct >= 0.60 and avg_age >= 26.2:
+            archetype = "WIN-NOW"
+        elif act["waivers"] >= 14:
+            archetype = "ACTIVE WIRE"
+        else:
+            archetype = "STEADY"
+
+        # Bubble teams (win% 0.35-0.60) & aggressive traders have highest trade pressure
+        bubble_tension = max(0.0, 1.0 - abs(win_pct - 0.50) * 3.2) * 45.0
+        activity_tension = min(35.0, act["trades"] * 10.0 + act["waivers"] * 0.9)
+        win_now_tension = 20.0 if (win_pct >= 0.55 and avg_age >= 26.0) else (10.0 if win_pct < 0.35 else 5.0)
+        pressure = int(round(min(98.0, max(12.0, bubble_tension + activity_tension + win_now_tension))))
+        pressure_tier = "Desperate" if pressure >= 70 else ("Motivated" if pressure >= 45 else "Comfortable")
+
+        teams_enriched.append(
+            {
+                "roster_id": rid,
+                "label": team.get("label") or f"Roster {rid}",
+                "record": rec_str,
+                "wins": wins,
+                "losses": losses,
+                "pf": round(pf, 1),
+                "weeklyMu": mu,
+                "weeklySd": sd,
+                "optStarters": opt_starters,
+                "playerIds": pids,
+                "assets": assets,
+                "picks": pick_counts.get(rid, []),
+                "picksValue": picks_val,
+                "intrinsicValue": tot_intrinsic,
+                "marketValue": tot_market,
+                "netEdge": tot_intrinsic - tot_market,
+                "avgAge": avg_age,
+                "tradesCount": act["trades"],
+                "waiversCount": act["waivers"],
+                "archetype": archetype,
+                "pressure": pressure,
+                "pressureTier": pressure_tier,
+                "isMine": rid in set(snapshot.get("mine") or []),
+            }
+        )
+
+    # Real-league Monte Carlo championship odds!
+    rem_sched = _build_remaining_schedule(league_id, roster_ids, current_week, scoring.playoff_week_start)
+    mc_odds = simulate_league_odds(
+        teams_enriched,
+        remaining_matchups=rem_sched,
+        playoff_teams=scoring.playoff_teams,
+        draws=draws,
+    )
+    for t in teams_enriched:
+        o = mc_odds.get(t["roster_id"], {"titlePct": 0.0, "playoffPct": 0.0, "expWins": float(t["wins"])})
+        t["titlePct"] = o["titlePct"]
+        t["playoffPct"] = o["playoffPct"]
+        t["expWins"] = o["expWins"]
+
+    teams_enriched.sort(key=lambda x: (-x["titlePct"], -x["intrinsicValue"]))
+
+    # Roster flags & League Trade Targets (Build Step 3!)
+    mine_teams = [t for t in teams_enriched if t["isMine"]]
+    flags: list[dict[str, Any]] = []
+    targets: list[dict[str, Any]] = []
+    if mine_teams:
+        my = mine_teams[0]
+        # 1. Undervalued cornerstone on your roster
+        under = [a for a in my["assets"] if (a.get("mispricingPct") or 0) >= 12.0 and a["intrinsic"] >= 2000]
+        under.sort(key=lambda x: -(x.get("mispricing") or 0))
+        if under:
+            a = under[0]
+            flags.append(
+                {
+                    "kind": "edge-pos",
+                    "tag": "Hold / Undervalued",
+                    "player": a["name"],
+                    "gsisId": a["gsisId"],
+                    "detail": f"Your DCF ({a['intrinsic']:,}) sits {a['mispricingPct']:+.1f}% above market ({a['market']:,}).",
+                }
+            )
+        # 2. Overvalued asset on your roster (market paying a premium vs your thesis)
+        over = [a for a in my["assets"] if (a.get("mispricingPct") or 0) <= -12.0 and (a.get("market") or 0) >= 2500]
+        over.sort(key=lambda x: (x.get("mispricing") or 0))
+        if over:
+            a = over[0]
+            flags.append(
+                {
+                    "kind": "edge-neg",
+                    "tag": "Market Premium",
+                    "player": a["name"],
+                    "gsisId": a["gsisId"],
+                    "detail": f"Market ({a['market']:,}) prices him above your DCF ({a['intrinsic']:,}, {a['mispricingPct']:+.1f}%).",
+                }
+            )
+        # 3. Injury exposure
+        inj = [a for a in my["assets"] if a.get("injury")]
+        if inj:
+            a = inj[0]
+            flags.append(
+                {
+                    "kind": "edge-warn",
+                    "tag": f"Medical · {a['injury']}",
+                    "player": a["name"],
+                    "gsisId": a["gsisId"],
+                    "detail": f"Listed {a['injury']} on Sleeper wire — impacts your optimal lineup ({my['weeklyMu']:.1f} proj pts).",
+                }
+            )
+
+        # League-wide trade targets on rival rosters (mispriced under YOUR thesis + manager pressure!)
+        for rival in teams_enriched:
+            if rival["isMine"]:
+                continue
+            for a in rival["assets"]:
+                if (a.get("mispricingPct") or 0) >= 12.0 and a["intrinsic"] >= 2800 and a.get("market"):
+                    targets.append(
+                        {
+                            "player": a["name"],
+                            "gsisId": a["gsisId"],
+                            "pos": a["pos"],
+                            "owner": rival["label"],
+                            "ownerRid": rival["roster_id"],
+                            "ownerArchetype": rival["archetype"],
+                            "ownerPressure": rival["pressure"],
+                            "intrinsic": a["intrinsic"],
+                            "market": a["market"],
+                            "edge": a["mispricing"],
+                            "edgePct": a["mispricingPct"],
+                        }
+                    )
+        targets.sort(key=lambda x: -(x["edge"] * (1.0 + x["ownerPressure"] / 200.0)))
+
+    return {
+        "leagueId": league_id,
+        "leagueName": scoring.name,
+        "scoring": scoring,
+        "teams": teams_enriched,
+        "mine": mine_teams[0] if mine_teams else None,
+        "remainingSchedule": rem_sched,
+        "precedentTrades": precedent_trades,
+        "flags": flags,
+        "tradeTargets": targets[:8],
+        "draws": draws,
+        "currentWeek": current_week,
+    }
+
+
+def evaluate_trade_sandbox(
+    *,
+    side_a_keys: list[str],
+    side_b_keys: list[str],
+    val_universe: dict[str, Any],
+    league_intel: dict[str, Any] | None = None,
+    team_a_rid: int | None = None,
+    team_b_rid: int | None = None,
+    sleeper_index: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate a multi-asset (players + draft picks) trade across all 4 pillars + league MC odds delta."""
+    market_idx = val_universe.get("marketIndex") or {}
+    players_by_gsis = val_universe.get("players") or {}
+
+    def resolve_asset(key: str) -> dict[str, Any] | None:
+        k = (key or "").strip()
+        if not k:
+            return None
+        if k.startswith("PICK:"):
+            # Format: PICK:2027:1:Mid
+            parts = k.split(":")
+            season = parts[1] if len(parts) > 1 else "2027"
+            rnd = int(parts[2]) if len(parts) > 2 else 1
+            tier = parts[3] if len(parts) > 3 else "Mid"
+            pv = pick_market_value(market_idx, season, rnd, tier)
+            rnd_lbl = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}.get(rnd, f"{rnd}th")
+            return {
+                "kind": "pick",
+                "key": k,
+                "name": f"{season} {rnd_lbl} ({tier})",
+                "pos": "PICK",
+                "income": pv,
+                "comps": pv,
+                "precedent": pv,
+                "cost": pv,
+                "gsisId": "",
+                "sleeperId": "",
+                "injury": "",
+            }
+        v = players_by_gsis.get(k)
+        if not v:
+            return None
+        p = v["pillars"]
+        sid = v.get("sleeperId") or ""
+        inj = ((sleeper_index or {}).get(sid) or {}).get("injury_status") or ""
+        return {
+            "kind": "player",
+            "key": k,
+            "name": v["name"],
+            "pos": v["pos"],
+            "team": v["team"],
+            "gsisId": v["gsisId"],
+            "sleeperId": sid,
+            "income": p["income"]["mid"],
+            "comps": p["comps"]["mid"] or p["income"]["mid"],
+            "precedent": p["precedent"]["mid"] or p["comps"]["mid"] or p["income"]["mid"],
+            "cost": p["cost"]["mid"],
+            "ppg": v["thesisPpg"],
+            "injury": inj,
+        }
+
+    assets_a = [a for a in (resolve_asset(k) for k in side_a_keys) if a]
+    assets_b = [a for a in (resolve_asset(k) for k in side_b_keys) if a]
+
+    def totals(items: list[dict[str, Any]]) -> dict[str, int]:
+        return {
+            "income": sum(int(x["income"]) for x in items),
+            "comps": sum(int(x["comps"]) for x in items),
+            "precedent": sum(int(x["precedent"]) for x in items),
+            "cost": sum(int(x["cost"]) for x in items),
+        }
+
+    tot_a = totals(assets_a)
+    tot_b = totals(assets_b)
+
+    # League Monte Carlo championship-odds impact if teams selected
+    odds_deltas: list[dict[str, Any]] = []
+    if league_intel and team_a_rid and team_b_rid and team_a_rid != team_b_rid and (assets_a or assets_b):
+        scoring = league_intel["scoring"]
+        orig_teams = league_intel["teams"]
+        a_sids = {x["sleeperId"] for x in assets_a if x.get("sleeperId")}
+        b_sids = {x["sleeperId"] for x in assets_b if x.get("sleeperId")}
+
+        mod_teams = []
+        for t in orig_teams:
+            rid = t["roster_id"]
+            pids = list(t["playerIds"])
+            if rid == team_a_rid:
+                # Team A receives Side B, sends Side A
+                pids = [p for p in pids if p not in a_sids] + [p for p in b_sids if p not in pids]
+            elif rid == team_b_rid:
+                # Team B receives Side A, sends Side B
+                pids = [p for p in pids if p not in b_sids] + [p for p in a_sids if p not in pids]
+            mu, sd, _ = optimal_lineup_stats(pids, scoring, sleeper_index, val_universe)
+            mod_teams.append({**t, "weeklyMu": mu, "weeklySd": sd})
+
+        after_odds = simulate_league_odds(
+            mod_teams,
+            remaining_matchups=league_intel["remainingSchedule"],
+            playoff_teams=scoring.playoff_teams,
+            draws=league_intel.get("draws", 2000),
+        )
+        for t in orig_teams:
+            rid = t["roster_id"]
+            aft = after_odds.get(rid, {})
+            d_title = round((aft.get("titlePct") or 0.0) - t["titlePct"], 1)
+            d_playoff = round((aft.get("playoffPct") or 0.0) - t["playoffPct"], 1)
+            if rid in (team_a_rid, team_b_rid) or abs(d_title) >= 0.3:
+                odds_deltas.append(
+                    {
+                        "roster_id": rid,
+                        "label": t["label"],
+                        "involved": rid in (team_a_rid, team_b_rid),
+                        "beforeTitle": t["titlePct"],
+                        "afterTitle": aft.get("titlePct", t["titlePct"]),
+                        "deltaTitle": d_title,
+                        "beforePlayoff": t["playoffPct"],
+                        "afterPlayoff": aft.get("playoffPct", t["playoffPct"]),
+                        "deltaPlayoff": d_playoff,
+                    }
+                )
+        odds_deltas.sort(key=lambda x: (not x["involved"], -abs(x["deltaTitle"])))
+
+    return {
+        "sideA": assets_a,
+        "sideB": assets_b,
+        "totalsA": tot_a,
+        "totalsB": tot_b,
+        "deltaIncome": tot_b["income"] - tot_a["income"],
+        "deltaPrecedent": tot_b["precedent"] - tot_a["precedent"],
+        "deltaComps": tot_b["comps"] - tot_a["comps"],
+        "deltaCost": tot_b["cost"] - tot_a["cost"],
+        "oddsDeltas": odds_deltas,
+    }
