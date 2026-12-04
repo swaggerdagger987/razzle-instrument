@@ -6,22 +6,27 @@ const ENGINE_COLS = [
   { key: "engEdge", label: "Edge %", digits: 1, signed: true },
   { key: "engComps", label: "Comps", digits: 0 },
   { key: "engCost", label: "Cost", digits: 0 },
-  { key: "engProj", label: "Proj PPG", digits: 1 },
-  { key: "engSd", label: "σ", digits: 1 },
+  { key: "engProj", label: "Proj", digits: 1 },
+  { key: "engSd", label: "σ", digits: 1, keepCase: true },
   { key: "engLev", label: "Lev", digits: 0 },
 ];
 
+const VAL_SUMMARY_NFL = [
+  { key: "ppr", label: "PPR", digits: 1 },
+  { key: "ppg", label: "PPG", digits: 1 },
+];
+
 const NFL_COLS = [
-  { key: "posRank", label: "Pos Rank" },
+  { key: "posRank", label: "Pos Rk" },
   { key: "ppr", label: "PPR", digits: 1 },
   { key: "ppg", label: "PPG", digits: 1 },
   { key: "gp", label: "GP" },
-  { key: "py", label: "Pass Yds" },
+  { key: "py", label: "Pass Yd" },
   { key: "ptd", label: "Pass TD" },
-  { key: "ry", label: "Rush Yds" },
+  { key: "ry", label: "Rush Yd" },
   { key: "rtd", label: "Rush TD" },
   { key: "rec", label: "REC" },
-  { key: "rey", label: "Rec Yds" },
+  { key: "rey", label: "Rec Yd" },
   { key: "retd", label: "Rec TD" },
   { key: "tgt", label: "TGT" },
   { key: "td", label: "TD" },
@@ -42,6 +47,7 @@ const COLLEGE_COLS = [
 const state = {
   universe: "nfl",
   pos: "ALL",
+  viewMode: "valuation",
   query: "",
   sortKey: "ppr",
   sortDir: "desc",
@@ -67,12 +73,15 @@ const count = document.getElementById("count");
 const caption = document.getElementById("caption");
 const seasonSelect = document.getElementById("season-select");
 const weekSelect = document.getElementById("week-select");
-const weekControl = document.getElementById("week-control");
+const viewTabs = document.getElementById("view-tabs");
 
 function cols() {
   if (state.universe !== "nfl") return COLLEGE_COLS;
-  if (state.season === 2026 && cache.engine) return ENGINE_COLS.concat(NFL_COLS);
-  return NFL_COLS;
+  const hasEng = state.season === 2026 && cache.engine;
+  if (!hasEng) return NFL_COLS;
+  if (state.viewMode === "accounting") return NFL_COLS;
+  if (state.viewMode === "full") return ENGINE_COLS.concat(NFL_COLS);
+  return ENGINE_COLS.concat(VAL_SUMMARY_NFL);
 }
 
 function mergeEngine(players) {
@@ -157,10 +166,12 @@ function fillSeason() {
 
 function fillWeeks() {
   if (state.universe !== "nfl") {
-    weekControl.hidden = true;
+    weekSelect.hidden = true;
+    if (viewTabs) viewTabs.hidden = true;
     return;
   }
-  weekControl.hidden = false;
+  weekSelect.hidden = false;
+  if (viewTabs) viewTabs.hidden = state.season !== 2026;
   const meta = nflSeason(state.season);
   weekSelect.replaceChildren();
   const seasonOption = document.createElement("option");
@@ -238,7 +249,7 @@ function renderHead() {
     th.scope = "col";
     th.dataset.key = col.key;
     const on = state.sortKey === col.key;
-    th.className = on ? "sorted" : "";
+    th.className = (on ? "sorted" : "") + (col.keepCase ? " keep-case" : "");
     th.setAttribute("aria-sort", on ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
     const mark = on ? (state.sortDir === "asc" ? " ▲" : " ▼") : "";
     th.textContent = col.label + mark;
@@ -341,8 +352,8 @@ function render() {
       if (col.key === "engEdge" && text) {
         text += "%";
         const n = Number(raw);
-        if (n >= 12) td.className = "edge-cell pos";
-        else if (n <= -12) td.className = "edge-cell neg";
+        if (n >= 12) td.className = "edge-cell edge-up";
+        else if (n <= -12) td.className = "edge-cell edge-down";
       }
       td.textContent = text;
       tr.appendChild(td);
@@ -450,6 +461,16 @@ for (const chip of document.querySelectorAll(".chip")) {
   });
 }
 
+for (const vtab of document.querySelectorAll(".vtab")) {
+  vtab.addEventListener("click", () => {
+    state.viewMode = vtab.dataset.view;
+    for (const other of document.querySelectorAll(".vtab")) {
+      other.classList.toggle("on", other === vtab);
+    }
+    render();
+  });
+}
+
 document.getElementById("search").addEventListener("input", (event) => {
   state.query = event.target.value;
   render();
@@ -477,7 +498,10 @@ load("data/catalog.json")
     state.week = "";
     fillSeason();
     fillWeeks();
-    return load("/api/valuations.json")
+    const params = new URLSearchParams(window.location.search);
+    const shareT = params.get("t");
+    const valUrl = shareT ? "/api/valuations.json?t=" + encodeURIComponent(shareT) : "/api/valuations.json";
+    return load(valUrl)
       .then((valData) => {
         cache.engine = valData;
         if (valData && valData.players && state.season === 2026) {

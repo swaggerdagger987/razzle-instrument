@@ -15,8 +15,9 @@ body.page-player main {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 20px;
-  padding: 20px 24px;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
   border: 3px solid var(--ink);
   box-shadow: var(--shadow-chunky);
 }
@@ -65,8 +66,8 @@ body.page-player main {
 
 .ticker-price {
   font-family: var(--font-display);
-  font-size: 56px;
-  line-height: 1;
+  font-size: 44px;
+  line-height: 0.95;
   margin: 0;
 }
 
@@ -90,7 +91,7 @@ body.page-player main {
 
 .ticker-keys {
   display: grid;
-  grid-template-columns: repeat(2, minmax(90px, 1fr));
+  grid-template-columns: repeat(4, minmax(84px, auto));
   gap: 8px 16px;
 }
 
@@ -101,6 +102,10 @@ body.page-player main {
   font-weight: 700;
   text-transform: uppercase;
   color: var(--ink-light);
+}
+
+.ticker-key .label.keep-case {
+  text-transform: none;
 }
 
 .ticker-key .value {
@@ -272,8 +277,9 @@ body.page-player main {
   font-size: 11px;
   font-weight: 700;
   vertical-align: middle;
+  white-space: nowrap;
 }
-.edge-pos { background: var(--green); color: var(--ink); }
+.edge-pos { background: var(--green); color: var(--ink-fixed); }
 .edge-neg { background: var(--red); color: #fff; }
 .edge-fair { background: var(--bg-warm); color: var(--ink); }
 

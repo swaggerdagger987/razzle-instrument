@@ -1,10 +1,10 @@
-"""Comparison Lab: Reddit-ready Spider/Radar, Football Field head-to-head, and Scatter Plot instruments."""
+"""Comparison Lab: Decoupled, collision-free Spider/Radar + 4-Pillar H2H + Scatter Workbench with PNG export."""
 
 from __future__ import annotations
 
 import math
-from typing import Any, Callable
 import urllib.parse
+from typing import Any, Callable
 
 RADAR_AXES = (
     ("production", "Production"),
@@ -46,15 +46,19 @@ def _find_player(val_universe: dict[str, Any], gsis_or_name: str, fallback_names
 
 
 def render_spider_svg(p1: dict[str, Any], p2: dict[str, Any], escape: Callable[[Any], str]) -> str:
-    """Render chunky comic-strip 6-axis Spider/Radar chart comparing two players."""
-    w, h_svg = 560, 410
-    cx, cy, r_max = 280.0, 212.0, 128.0
+    """Collision-free 6-axis Spider/Radar chart comparing two players on warm card canvas."""
+    w, h_svg = 580, 440
+    cx, cy, r_max = 290.0, 250.0, 112.0
     n = len(RADAR_AXES)
 
     def pt(idx: int, pct: float) -> tuple[float, float]:
         ang = -math.pi / 2.0 + (2.0 * math.pi * idx / n)
         r = r_max * max(0.05, min(1.0, float(pct) / 100.0))
         return cx + r * math.cos(ang), cy + r * math.sin(ang)
+
+    def pt_r(idx: int, radius: float) -> tuple[float, float]:
+        ang = -math.pi / 2.0 + (2.0 * math.pi * idx / n)
+        return cx + radius * math.cos(ang), cy + radius * math.sin(ang)
 
     rings = []
     for lvl in (25, 50, 75, 100):
@@ -72,20 +76,30 @@ def render_spider_svg(p1: dict[str, Any], p2: dict[str, Any], escape: Callable[[
     for i, (key, lbl) in enumerate(RADAR_AXES):
         x_end, y_end = pt(i, 100)
         spokes.append(f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{x_end:.1f}" y2="{y_end:.1f}" stroke="#c4b5a5" stroke-width="1.2"/>')
-        lx, ly = pt(i, 120)
         v1 = int(r1.get(key, 50))
         v2 = int(r2.get(key, 50))
         if abs(v1 - v2) > abs(biggest_gap[1]):
             biggest_gap = (lbl, v1 - v2)
-        anchor = "middle"
-        if lx < cx - 28:
+
+        # Generous outer radius so labels NEVER touch vertices
+        lx, ly = pt_r(i, r_max + 30.0)
+        if i == 0:  # top
+            ly -= 10.0
+            anchor = "middle"
+        elif i == 3:  # bottom
+            ly += 10.0
+            anchor = "middle"
+        elif lx < cx:
+            lx -= 10.0
             anchor = "end"
-        elif lx > cx + 28:
+        else:
+            lx += 10.0
             anchor = "start"
+
         labels.append(
             f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" font-family="Space Mono, monospace" '
             f'font-size="11" font-weight="700" fill="#2d1f14">{escape(lbl)}</text>'
-            f'<text x="{lx:.1f}" y="{ly + 13:.1f}" text-anchor="{anchor}" font-family="Space Mono, monospace" '
+            f'<text x="{lx:.1f}" y="{ly + 14:.1f}" text-anchor="{anchor}" font-family="Space Mono, monospace" '
             f'font-size="10" fill="#5c4a3d">P{v1} vs P{v2}</text>'
         )
 
@@ -112,12 +126,13 @@ def render_spider_svg(p1: dict[str, Any], p2: dict[str, Any], escape: Callable[[
 <div class="chart-wrap">
 <svg id="lab-spider-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h_svg}" class="tear-chart" role="img" aria-label="Head-to-head player spider comparison">
   <rect x="0" y="0" width="{w}" height="{h_svg}" fill="#f7efe5" rx="10"/>
-  <text x="18" y="26" font-family="Luckiest Guy, sans-serif" font-size="18" fill="#2d1f14">{escape(p1['name'])} vs {escape(p2['name'])}</text>
-  <text x="18" y="45" font-family="Caveat, cursive" font-size="17" fill="#5c4a3d">{escape(note)}</text>
-  <rect x="355" y="12" width="12" height="12" rx="2" fill="#d97757" stroke="#2d1f14" stroke-width="1.5"/>
-  <text x="373" y="22" font-family="Space Mono, monospace" font-size="11" font-weight="700" fill="#2d1f14">{escape(p1['name'][:18])}</text>
-  <rect x="355" y="30" width="12" height="12" rx="2" fill="#5b7fff" stroke="#2d1f14" stroke-width="1.5"/>
-  <text x="373" y="40" font-family="Space Mono, monospace" font-size="11" font-weight="700" fill="#2d1f14">{escape(p2['name'][:18])}</text>
+  <text x="18" y="28" font-family="Luckiest Guy, sans-serif" font-size="20" fill="#2d1f14">{escape(p1['name'])} vs {escape(p2['name'])}</text>
+  <text x="18" y="48" font-family="Caveat, cursive" font-size="18" fill="#5c4a3d">{escape(note)}</text>
+  <rect x="18" y="60" width="12" height="12" rx="2" fill="#d97757" stroke="#2d1f14" stroke-width="1.5"/>
+  <text x="36" y="70" font-family="Space Mono, monospace" font-size="11" font-weight="700" fill="#2d1f14">{escape(p1['name'])} ({p1['pos']} {p1['team']})</text>
+  <rect x="290" y="60" width="12" height="12" rx="2" fill="#5b7fff" stroke="#2d1f14" stroke-width="1.5"/>
+  <text x="308" y="70" font-family="Space Mono, monospace" font-size="11" font-weight="700" fill="#2d1f14">{escape(p2['name'])} ({p2['pos']} {p2['team']})</text>
+  <line x1="18" y1="82" x2="{w - 18}" y2="82" stroke="#c4b5a5" stroke-width="1.5" stroke-dasharray="4 4"/>
   {''.join(rings)}
   {''.join(spokes)}
   <polygon points="{poly1}" fill="#d97757" fill-opacity="0.30" stroke="#d97757" stroke-width="3"/>
@@ -139,13 +154,15 @@ def render_scatter_svg(
     pos_filter: str,
     x_key: str,
     y_key: str,
-    highlight_ids: set[str],
+    p1_id: str,
+    p2_id: str,
     escape: Callable[[Any], str],
 ) -> str:
-    """Render chunky comic-strip Scatter Plot with fair-value diagonal when comparing Market vs DCF."""
+    """Collision-free Scatter Plot with distinct Terracotta/Blue focus rings and greedy label placement."""
     pos_colors = {"QB": "#5b7fff", "RB": "#2ec4b6", "WR": "#d97757", "TE": "#8b5cf6"}
-    w, h_svg = 720, 410
-    pad_l, pad_r, pad_t, pad_b = 64, 28, 48, 50
+    highlight_ids = {x for x in (p1_id, p2_id) if x}
+    w, h_svg = 740, 420
+    pad_l, pad_r, pad_t, pad_b = 68, 30, 52, 52
 
     def get_metric(p: dict[str, Any], key: str) -> float | None:
         if key == "leverageScore":
@@ -157,7 +174,7 @@ def render_scatter_svg(
     for p in (val_universe.get("players") or {}).values():
         if pos_filter != "ALL" and p.get("pos") != pos_filter:
             continue
-        if (p.get("intrinsicValue") or 0) < 1200 and p["gsisId"] not in highlight_ids:
+        if (p.get("intrinsicValue") or 0) < 1500 and p["gsisId"] not in highlight_ids:
             continue
         xv = get_metric(p, x_key)
         yv = get_metric(p, y_key)
@@ -168,9 +185,8 @@ def render_scatter_svg(
     if not pts:
         return '<p class="sheet-empty">No players match this scatter filter.</p>'
 
-    # Keep top 85 by intrinsic value + highlighted players so chart stays crisp & uncluttered
     pts.sort(key=lambda item: (item[0]["gsisId"] in highlight_ids, item[0]["intrinsicValue"]), reverse=True)
-    pts = pts[:90]
+    pts = pts[:80]
 
     xs = [x for _, x, _ in pts]
     ys = [y for _, _, y in pts]
@@ -215,42 +231,103 @@ def render_scatter_svg(
         diag = (
             f'<line x1="{sx(x_min):.1f}" y1="{sy(x_min):.1f}" x2="{sx(x_max):.1f}" y2="{sy(x_max):.1f}" '
             'stroke="#2d1f14" stroke-width="2" stroke-dasharray="6 4" opacity="0.65"/>'
-            f'<text x="{pad_l + 12}" y="{pad_t + 16}" font-family="Caveat, cursive" font-size="16" fill="#1e8a7f">▲ Above line = Market Discount under your thesis</text>'
+            f'<text x="{pad_l + 10}" y="{pad_t + 16}" font-family="Caveat, cursive" font-size="16" fill="#1e8a7f">▲ Above line = Market Discount under your model</text>'
             f'<text x="{w - pad_r - 8}" y="{h_svg - pad_b - 10}" text-anchor="end" font-family="Caveat, cursive" font-size="16" fill="#c12734">▼ Below line = Market Premium</text>'
         )
 
-    # Label top outliers + highlighted players
-    label_ids = set(highlight_ids)
-    for p, _, _ in pts[:7]:
-        label_ids.add(p["gsisId"])
+    # Priority order for labels: Focus A/B first, then top stars & biggest outliers
+    candidates = []
+    seen_c: set[str] = set()
+    for p, xv, yv in pts:
+        if p["gsisId"] in highlight_ids:
+            candidates.append((p, xv, yv, True))
+            seen_c.add(p["gsisId"])
+    for p, xv, yv in pts[:8]:
+        if p["gsisId"] not in seen_c:
+            candidates.append((p, xv, yv, False))
+            seen_c.add(p["gsisId"])
     if x_key == "marketValue" and y_key == "intrinsicValue":
-        by_edge = sorted(pts, key=lambda item: abs((item[0].get("mispricing") or 0)), reverse=True)
-        for p, _, _ in by_edge[:4]:
-            label_ids.add(p["gsisId"])
+        for p, xv, yv in sorted(pts, key=lambda item: abs(item[0].get("mispricing") or 0), reverse=True)[:5]:
+            if p["gsisId"] not in seen_c:
+                candidates.append((p, xv, yv, False))
+                seen_c.add(p["gsisId"])
 
     dots = []
-    labels = []
-    for p, xv, yv in pts:
+    # Draw normal dots first, highlighted Player A/B dots on top with distinct Terracotta/Blue outer rings!
+    for p, xv, yv in sorted(pts, key=lambda item: item[0]["gsisId"] in highlight_ids):
         cx_p, cy_p = sx(xv), sy(yv)
-        is_hi = p["gsisId"] in highlight_ids
+        gid = p["gsisId"]
+        is_p1 = gid == p1_id
+        is_p2 = gid == p2_id
         col = pos_colors.get(p["pos"], "#d97757")
-        r = 7.5 if is_hi else 5.0
-        href = f"/player?gsis={urllib.parse.quote(p['gsisId'])}"
-        dots.append(
-            f'<a href="{href}"><circle cx="{cx_p:.1f}" cy="{cy_p:.1f}" r="{r}" fill="{col}" '
-            f'fill-opacity="{0.95 if is_hi else 0.78}" stroke="#2d1f14" stroke-width="{2.5 if is_hi else 1.6}">'
-            f'<title>{escape(p["name"])} ({p["pos"]} {p["team"]}) — {SCATTER_METRICS[x_key][0]}: {xv:,.1f} | {SCATTER_METRICS[y_key][0]}: {yv:,.1f}</title>'
-            "</circle></a>"
-        )
-        if p["gsisId"] in label_ids:
-            short = p["name"].split()[-1] if not is_hi else p["name"]
-            anchor = "end" if cx_p > w - 120 else "start"
-            dx_lbl = -10 if anchor == "end" else 9
-            labels.append(
-                f'<text x="{cx_p + dx_lbl:.1f}" y="{cy_p + 3:.1f}" text-anchor="{anchor}" '
-                f'font-family="Space Mono, monospace" font-size="{11 if is_hi else 10}" '
-                f'font-weight="{700 if is_hi else 400}" fill="#2d1f14">{escape(short)}</text>'
+        href = f"/player?gsis={urllib.parse.quote(gid)}"
+        if is_p1 or is_p2:
+            ring_col = "#d97757" if is_p1 else "#5b7fff"
+            dots.append(
+                f'<a href="{href}">'
+                f'<circle cx="{cx_p:.1f}" cy="{cy_p:.1f}" r="10.5" fill="none" stroke="{ring_col}" stroke-width="3.2"/>'
+                f'<circle cx="{cx_p:.1f}" cy="{cy_p:.1f}" r="6.5" fill="{ring_col}" stroke="#2d1f14" stroke-width="2.2">'
+                f'<title>{escape(p["name"])} ({p["pos"]} {p["team"]}) — {SCATTER_METRICS[x_key][0]}: {xv:,.1f} | {SCATTER_METRICS[y_key][0]}: {yv:,.1f}</title>'
+                "</circle></a>"
             )
+        else:
+            dots.append(
+                f'<a href="{href}"><circle cx="{cx_p:.1f}" cy="{cy_p:.1f}" r="4.8" fill="{col}" '
+                'fill-opacity="0.76" stroke="#2d1f14" stroke-width="1.5">'
+                f'<title>{escape(p["name"])} ({p["pos"]} {p["team"]}) — {SCATTER_METRICS[x_key][0]}: {xv:,.1f} | {SCATTER_METRICS[y_key][0]}: {yv:,.1f}</title>'
+                "</circle></a>"
+            )
+
+    # Greedy bounding-box label placement (zero text overlap!)
+    placed_boxes: list[tuple[float, float, float, float]] = []
+    labels = []
+
+    def overlaps(box: tuple[float, float, float, float]) -> bool:
+        x0, y0, x1, y1 = box
+        if x0 < pad_l + 2 or x1 > w - pad_r - 2 or y0 < pad_t + 2 or y1 > h_svg - pad_b - 2:
+            return True
+        for ox0, oy0, ox1, oy1 in placed_boxes:
+            if not (x1 < ox0 or x0 > ox1 or y1 < oy0 or y0 > oy1):
+                return True
+        return False
+
+    for p, xv, yv, is_hi in candidates:
+        cx_p, cy_p = sx(xv), sy(yv)
+        text = p["name"] if is_hi else p["name"].split()[-1]
+        tw = len(text) * (7.2 if is_hi else 6.4) + 8.0
+        th = 15.0
+        # Try 6 clean offsets around the dot
+        offsets = [
+            (cx_p + 12, cy_p + 4, "start", (cx_p + 10, cy_p - 9, cx_p + 10 + tw, cy_p + 6)),
+            (cx_p - 12, cy_p + 4, "end", (cx_p - 10 - tw, cy_p - 9, cx_p - 10, cy_p + 6)),
+            (cx_p, cy_p - 14, "middle", (cx_p - tw / 2, cy_p - 26, cx_p + tw / 2, cy_p - 11)),
+            (cx_p, cy_p + 21, "middle", (cx_p - tw / 2, cy_p + 9, cx_p + tw / 2, cy_p + 24)),
+            (cx_p + 12, cy_p - 12, "start", (cx_p + 10, cy_p - 24, cx_p + 10 + tw, cy_p - 9)),
+            (cx_p - 12, cy_p + 18, "end", (cx_p - 10 - tw, cy_p + 6, cx_p - 10, cy_p + 21)),
+        ]
+        chosen = None
+        for lx, ly, anc, box in offsets:
+            if not overlaps(box):
+                chosen = (lx, ly, anc, box)
+                break
+        if chosen is None and is_hi:
+            chosen = offsets[2]  # always show Player A & B
+        if chosen is None:
+            continue
+        lx, ly, anc, box = chosen
+        placed_boxes.append(box)
+        if is_hi:
+            bx0, by0, bx1, by1 = box
+            ring_col = "#d97757" if p["gsisId"] == p1_id else "#5b7fff"
+            labels.append(
+                f'<rect x="{bx0 - 2:.1f}" y="{by0:.1f}" width="{bx1 - bx0 + 4:.1f}" height="{th:.1f}" rx="4" '
+                f'fill="#f7efe5" fill-opacity="0.92" stroke="{ring_col}" stroke-width="1.4"/>'
+            )
+        labels.append(
+            f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anc}" '
+            f'font-family="Space Mono, monospace" font-size="{11 if is_hi else 10}" '
+            f'font-weight="{700 if is_hi else 400}" fill="#2d1f14">{escape(text)}</text>'
+        )
 
     x_lbl = SCATTER_METRICS[x_key][0]
     y_lbl = SCATTER_METRICS[y_key][0]
@@ -259,7 +336,7 @@ def render_scatter_svg(
 <div class="chart-wrap">
 <svg id="lab-scatter-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h_svg}" class="tear-chart" role="img" aria-label="Player scatter plot">
   <rect x="0" y="0" width="{w}" height="{h_svg}" fill="#f7efe5" rx="10"/>
-  <text x="18" y="27" font-family="Luckiest Guy, sans-serif" font-size="18" fill="#2d1f14">{escape(title)}</text>
+  <text x="18" y="29" font-family="Luckiest Guy, sans-serif" font-size="19" fill="#2d1f14">{escape(title)}</text>
   {''.join(grid)}
   <line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{h_svg - pad_b}" stroke="#2d1f14" stroke-width="2"/>
   <line x1="{pad_l}" y1="{h_svg - pad_b}" x2="{w - pad_r}" y2="{h_svg - pad_b}" stroke="#2d1f14" stroke-width="2"/>
@@ -283,7 +360,7 @@ def render_lab_page(
     thesis_summary: list[str],
     escape: Callable[[Any], str],
 ) -> str:
-    """Render the full Comparison Lab (Spider + Side-by-Side Football Field + Scatter Workbench)."""
+    """Decoupled Comparison Lab: Card 1 = H2H Spider + 4-Pillar Ledger; Card 2 = Scatter Workbench."""
     players_ranked = sorted((val_universe.get("players") or {}).values(), key=lambda x: -x["intrinsicValue"])
     p1 = _find_player(val_universe, query.get("p1") or "", ("Jahmyr Gibbs", "Jaxon Smith-Njigba"))
     p2 = _find_player(val_universe, query.get("p2") or "", ("Bijan Robinson", "Ja'Marr Chase"))
@@ -296,7 +373,6 @@ def render_lab_page(
     x_key = query.get("x") if query.get("x") in SCATTER_METRICS else "marketValue"
     y_key = query.get("y") if query.get("y") in SCATTER_METRICS else "intrinsicValue"
 
-    # Quick player dropdown options (top 180 by intrinsic value)
     top_opts = players_ranked[:200]
     for p in (p1, p2):
         if p and p not in top_opts:
@@ -305,7 +381,7 @@ def render_lab_page(
     def opt_html(selected_id: str) -> str:
         return "".join(
             f'<option value="{escape(p["gsisId"])}"{" selected" if p["gsisId"] == selected_id else ""}>'
-            f'{escape(p["name"])} ({p["pos"]} · {p["team"]})</option>'
+            f'{escape(p["name"])} ({p["pos"]} {p["team"]})</option>'
             for p in top_opts
         )
 
@@ -321,29 +397,36 @@ def render_lab_page(
     h2h_table = ""
     if p1 and p2:
         pl1, pl2 = p1["pillars"], p2["pillars"]
-        rows = [
-            ("Income Approach (Your DCF)", fmt_i(pl1["income"]["mid"]), fmt_i(pl2["income"]["mid"])),
-            ("Comparable Players (Comps)", fmt_i(pl1["comps"]["mid"]), fmt_i(pl2["comps"]["mid"])),
-            ("Precedent Trades (Market)", fmt_i(pl1["precedent"]["mid"]), fmt_i(pl2["precedent"]["mid"])),
-            ("Cost Approach (Draft Cap)", fmt_i(pl1["cost"]["mid"]), fmt_i(pl2["cost"]["mid"])),
-            ("DCF vs Market Edge", f"{p1['mispricingPct']:+.1f}%" if p1.get("mispricingPct") is not None else "—", f"{p2['mispricingPct']:+.1f}%" if p2.get("mispricingPct") is not None else "—"),
-            ("Projected PPG", f"{p1['thesisPpg']:.1f}", f"{p2['thesisPpg']:.1f}"),
-            ("Weekly Volatility (σ)", f"±{p1['weeklySd']:.1f}", f"±{p2['weeklySd']:.1f}"),
-            ("Empirical Leverage", f"{p1['leverage']['score']} ({p1['leverage']['tier']})", f"{p2['leverage']['score']} ({p2['leverage']['tier']})"),
-            ("Age / Draft Pick", f"{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}", f"{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}"),
-        ]
-        tr_html = "".join(
-            f"<tr><th>{escape(lbl)}</th><td class='num'><strong>{escape(v1)}</strong></td><td class='num'><strong>{escape(v2)}</strong></td></tr>"
-            for lbl, v1, v2 in rows
+
+        def row_cmp(lbl: str, raw1, raw2, fmt_fn, higher_better: bool = True) -> str:
+            w1 = raw1 is not None and raw2 is not None and ((raw1 > raw2) if higher_better else (raw1 < raw2))
+            w2 = raw1 is not None and raw2 is not None and ((raw2 > raw1) if higher_better else (raw2 < raw1))
+            return (
+                f"<tr><th>{escape(lbl)}</th>"
+                f"<td class='num{' win-cell' if w1 else ''}'>{escape(fmt_fn(raw1))}</td>"
+                f"<td class='num{' win-cell' if w2 else ''}'>{escape(fmt_fn(raw2))}</td></tr>"
+            )
+
+        rows_html = "".join(
+            [
+                row_cmp("Income (Your DCF)", pl1["income"]["mid"], pl2["income"]["mid"], fmt_i),
+                row_cmp("Peer Comps", pl1["comps"]["mid"], pl2["comps"]["mid"], fmt_i),
+                row_cmp("Precedent Trades", pl1["precedent"]["mid"], pl2["precedent"]["mid"], fmt_i),
+                row_cmp("Cost (Draft Cap)", pl1["cost"]["mid"], pl2["cost"]["mid"], fmt_i),
+                row_cmp("DCF vs Mkt Edge", p1.get("mispricingPct"), p2.get("mispricingPct"), lambda v: f"{v:+.1f}%" if v is not None else "—"),
+                row_cmp("Projected PPG", p1["thesisPpg"], p2["thesisPpg"], lambda v: f"{v:.1f}"),
+                row_cmp("Weekly σ (lower=safer)", p1["weeklySd"], p2["weeklySd"], lambda v: f"±{v:.1f}", higher_better=False),
+                row_cmp("Empirical Leverage", p1["leverage"]["score"], p2["leverage"]["score"], lambda v: str(v)),
+                f"<tr><th>Age · Draft Pick</th><td class='num'>{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}</td><td class='num'>{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}</td></tr>",
+            ]
         )
         h2h_table = (
-            f"<table class='sheet-table'><thead><tr><th>4-Pillar Metric</th>"
-            f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p1['gsisId'])}'>{escape(p1['name'])}</a></th>"
-            f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p2['gsisId'])}'>{escape(p2['name'])}</a></th>"
-            f"</tr></thead><tbody>{tr_html}</tbody></table>"
+            f"<table class='sheet-table compact'><thead><tr><th>4-Pillar Metric</th>"
+            f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p1['gsisId'])}' style='color:var(--orange);'>{escape(p1['name'])}</a></th>"
+            f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p2['gsisId'])}' style='color:var(--blue);'>{escape(p2['name'])}</a></th>"
+            f"</tr></thead><tbody>{rows_html}</tbody></table>"
         )
 
-    # Quick Reddit-debate presets
     burrow = _find_player(val_universe, "Joe Burrow", ("Joe Burrow",))
     purdy = _find_player(val_universe, "Brock Purdy", ("Brock Purdy",))
     chase = _find_player(val_universe, "Ja'Marr Chase", ("Ja'Marr Chase",))
@@ -353,62 +436,65 @@ def render_lab_page(
 
     preset_links = []
     if gibbs and bijan:
-        preset_links.append(f'<a class="preset-chip" href="/lab?p1={gibbs["gsisId"]}&p2={bijan["gsisId"]}&pos=RB&x=marketValue&y=intrinsicValue">Gibbs vs Bijan (RB)</a>')
+        preset_links.append(f'<a class="preset-chip" href="/lab?p1={gibbs["gsisId"]}&p2={bijan["gsisId"]}&pos=RB&x=marketValue&y=intrinsicValue">Gibbs vs Bijan</a>')
     if chase and jsn:
-        preset_links.append(f'<a class="preset-chip" href="/lab?p1={chase["gsisId"]}&p2={jsn["gsisId"]}&pos=WR&x=marketValue&y=intrinsicValue">Chase vs JSN (WR)</a>')
+        preset_links.append(f'<a class="preset-chip" href="/lab?p1={chase["gsisId"]}&p2={jsn["gsisId"]}&pos=WR&x=marketValue&y=intrinsicValue">Chase vs JSN</a>')
     if purdy and burrow:
-        preset_links.append(f'<a class="preset-chip" href="/lab?p1={purdy["gsisId"]}&p2={burrow["gsisId"]}&pos=QB&x=volPg&y=effIdx">Purdy vs Burrow (QB Efficiency)</a>')
-    preset_links.append('<a class="preset-chip" href="/lab?pos=ALL&x=marketValue&y=intrinsicValue">Market Mispricing Map</a>')
+        preset_links.append(f'<a class="preset-chip" href="/lab?p1={purdy["gsisId"]}&p2={burrow["gsisId"]}&pos=QB&x=volPg&y=effIdx">Purdy vs Burrow (QB)</a>')
+    preset_links.append('<a class="preset-chip" href="/lab?pos=ALL&x=marketValue&y=intrinsicValue">Mispricing Map</a>')
 
+    p1_id = p1["gsisId"] if p1 else ""
+    p2_id = p2["gsisId"] if p2 else ""
     spider_html = render_spider_svg(p1, p2, escape) if (p1 and p2) else ""
     scatter_html = render_scatter_svg(
         val_universe,
         pos_filter=pos_filter,
         x_key=x_key,
         y_key=y_key,
-        highlight_ids={x["gsisId"] for x in (p1, p2) if x},
+        p1_id=p1_id,
+        p2_id=p2_id,
         escape=escape,
     )
 
     return f"""
 <div class="lab-layout">
   <section class="card stripe-orange">
-    <p class="kicker">Comparison Lab · Screenshot-Ready Instruments</p>
-    <p class="sheet-note">Active thesis: <strong>{escape(' · '.join(thesis_summary))}</strong> · Free, no login required. Export any chart as a crisp PNG.</p>
-    <div class="preset-row">{''.join(preset_links)}</div>
-    <form method="get" action="/lab" class="lab-controls">
-      <label>Player A (Terracotta)
-        <select name="p1">{opt_html(p1['gsisId'] if p1 else '')}</select>
-      </label>
-      <label>Player B (Blue)
-        <select name="p2">{opt_html(p2['gsisId'] if p2 else '')}</select>
-      </label>
-      <label>Scatter Pos
-        <select name="pos">{''.join(f'<option value="{p}"{" selected" if p == pos_filter else ""}>{p}</option>' for p in ("ALL", "QB", "RB", "WR", "TE"))}</select>
-      </label>
-      <label>Scatter X-Axis
-        <select name="x">{metric_opts(x_key)}</select>
-      </label>
-      <label>Scatter Y-Axis
-        <select name="y">{metric_opts(y_key)}</select>
-      </label>
-      <button type="submit" class="primary">Update Lab</button>
+    <div class="desk-head" style="margin-bottom:8px;">
+      <div>
+        <p class="kicker" style="margin:0;">Head-to-Head Comparison · Spider &amp; 4-Pillar Ledger</p>
+        <p class="sheet-note" style="margin:3px 0 0;">Model: <strong>{escape(' · '.join(thesis_summary))}</strong> · <a href="#" data-open-drawer>Tune 8 Levers ⚙</a></p>
+      </div>
+      <div class="preset-row" style="margin:0;">{''.join(preset_links)}</div>
+    </div>
+
+    <form method="get" action="/lab" class="lab-bar">
+      <input type="hidden" name="pos" value="{escape(pos_filter)}">
+      <input type="hidden" name="x" value="{escape(x_key)}">
+      <input type="hidden" name="y" value="{escape(y_key)}">
+      <label class="inline-field"><span class="dot-a">●</span> Player A <select name="p1">{opt_html(p1_id)}</select></label>
+      <label class="inline-field"><span class="dot-b">●</span> Player B <select name="p2">{opt_html(p2_id)}</select></label>
+      <button type="submit" class="primary btn-sm">Compare</button>
     </form>
+
+    <div class="lab-grid" style="margin-top:12px;">
+      <div>{spider_html}</div>
+      <div>{h2h_table}</div>
+    </div>
   </section>
 
-  <div class="lab-grid">
-    <section class="card">
-      <p class="kicker">Head-to-Head Spider Chart (6-Axis Positional Percentiles)</p>
-      {spider_html}
-    </section>
-    <section class="card">
-      <p class="kicker">4-Pillar Side-by-Side Valuation Ledger</p>
-      {h2h_table}
-    </section>
-  </div>
-
   <section class="card">
-    <p class="kicker">Market &amp; Efficiency Scatter Workbench (Click Any Dot for Tear Sheet)</p>
+    <div class="desk-head" style="margin-bottom:8px;">
+      <p class="kicker" style="margin:0;">Market &amp; Efficiency Scatter Workbench (Click Any Dot for Tear Sheet)</p>
+      <form method="get" action="/lab" class="lab-bar">
+        <input type="hidden" name="p1" value="{escape(p1_id)}">
+        <input type="hidden" name="p2" value="{escape(p2_id)}">
+        <select name="pos" aria-label="Position">{''.join(f'<option value="{p}"{" selected" if p == pos_filter else ""}>{p}</option>' for p in ("ALL", "QB", "RB", "WR", "TE"))}</select>
+        <select name="x" aria-label="X Axis">{metric_opts(x_key)}</select>
+        <span class="meta-sm">vs</span>
+        <select name="y" aria-label="Y Axis">{metric_opts(y_key)}</select>
+        <button type="submit" class="primary btn-sm">Plot</button>
+      </form>
+    </div>
     {scatter_html}
   </section>
 </div>

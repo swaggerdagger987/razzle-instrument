@@ -1,4 +1,4 @@
-"""Four-pillar CBV valuation engine (Income DCF, Peer Comps, Precedent Transactions, Cost Approach)."""
+"""Four-pillar CBV valuation engine powered by 8 niche football levers + live 2015–2026 accounting."""
 
 from __future__ import annotations
 
@@ -29,10 +29,8 @@ AGE_CURVE = {
     "TE": (27.0, 0.035, 0.024),
 }
 
-# Positional durability / expected games played baseline out of 17
 DURABILITY_GAMES = {"QB": 15.8, "RB": 14.3, "WR": 15.2, "TE": 15.0}
 
-# Positional DCF scaling constants onto the unified 0..10,000 equity scale
 POS_VALUE_SCALE = {
     "dynasty_sf": {"QB": 1.24, "RB": 1.04, "WR": 1.08, "TE": 0.92},
     "dynasty_1qb": {"QB": 0.72, "RB": 1.08, "WR": 1.12, "TE": 0.96},
@@ -51,7 +49,6 @@ def _safe_json(path: Path) -> dict[str, Any]:
 
 
 def _load_base_accounting() -> dict[str, Any]:
-    """Load 2024-2026 nflverse season & week files, player-meta, and baseline engine snapshot."""
     global _BASE_DATA
     with _CACHE_LOCK:
         if _BASE_DATA is not None:
@@ -70,7 +67,6 @@ def _load_base_accounting() -> dict[str, Any]:
     by25 = {r["gsisId"]: r for r in p25 if r.get("gsisId")}
     by24 = {r["gsisId"]: r for r in p24 if r.get("gsisId")}
 
-    # Compute weekly scoring history per player for empirical volatility (SD) & floor
     weekly_ppr: dict[str, list[float]] = {}
     for weeks_dict in (w25, w26):
         for rows in weeks_dict.values():
@@ -80,14 +76,12 @@ def _load_base_accounting() -> dict[str, Any]:
                 if gid and val is not None:
                     weekly_ppr.setdefault(gid, []).append(float(val))
 
-    # Compute team skill PPR totals for empirical leverage / concentration ratio
     team_ppr: dict[str, float] = {}
     for row in p26 or p25:
         tm = str(row.get("team") or "").upper()
         if tm:
             team_ppr[tm] = team_ppr.get(tm, 0.0) + float(row.get("ppr") or 0.0)
 
-    # Universe of active skill players: union of 2026, engine, and 2025 top players
     universe: dict[str, dict[str, Any]] = {}
     for gid, row in by26.items():
         universe[gid] = dict(row)
@@ -133,24 +127,26 @@ def _load_base_accounting() -> dict[str, Any]:
     return bundle
 
 
-def age_multiplier(pos: str, age: float, decay_scale: float = 1.0) -> float:
-    """Positional aging curve factor at a given age (peaks near 1.0)."""
-    peak, pre_slope, post_decay = AGE_CURVE.get(pos.upper(), (26.0, 0.03, 0.03))
+def age_multiplier(pos: str, age: float, *, rb_cliff: int = 0) -> float:
+    """Positional aging curve factor at a given age, modulated by user's RB Cliff lever."""
+    p = pos.upper()
+    peak, pre_slope, post_decay = AGE_CURVE.get(p, (26.0, 0.03, 0.03))
+    if p == "RB" and rb_cliff != 0:
+        # -100 = harsh Age 24 cliff (peak 22.4, decay 0.095); +100 = Marathon (peak 26.2, decay 0.026)
+        t = rb_cliff / 100.0
+        peak = 24.0 + 2.0 * t
+        post_decay = max(0.022, 0.058 * (1.0 - 0.56 * t))
     diff = float(age) - peak
     if diff <= 0:
-        # Youth runway: slightly below peak early, rapidly approaching peak
         return max(0.76, min(1.06, 1.0 + 0.012 * abs(diff) - pre_slope * 0.25 * max(0.0, abs(diff) - 2.0)))
-    return max(0.18, math.exp(-post_decay * decay_scale * (diff ** 1.65)))
+    return max(0.16, math.exp(-post_decay * (diff ** 1.65)))
 
 
-def _draft_capital_score(draft_pick: int | None, years_exp: int | None, pos: str) -> float:
-    """Normalized 0..100 NFL draft capital investment score."""
+def _draft_capital_score(draft_pick: int | None, pos: str) -> float:
     if draft_pick is None or draft_pick <= 0:
-        base = 18.0  # UDFA baseline
+        base = 18.0
     else:
-        base = 100.0 * math.exp(-0.0125 * (float(draft_pick) - 1.0))
-        base = max(16.0, min(100.0, base))
-    # Slight boost for R1 QBs/WRs where franchise runway is longest
+        base = max(16.0, min(100.0, 100.0 * math.exp(-0.0125 * (float(draft_pick) - 1.0))))
     if pos == "QB" and draft_pick and draft_pick <= 32:
         base = min(100.0, base * 1.06)
     return round(base, 1)
@@ -164,9 +160,8 @@ def _cost_approach_range(
     rep_ppg: float,
     is_dynasty: bool,
     is_superflex: bool,
+    draft_faith: int = 0,
 ) -> dict[str, Any]:
-    """Pillar 4 — Cost Approach: NFL draft capital + fantasy replacement acquisition cost."""
-    # 1. NFL franchise acquisition capital mapped onto 0..10,000 scale
     if draft_pick is not None and draft_pick > 0:
         nfl_cap_val = 8200.0 * math.exp(-0.0175 * (float(draft_pick) - 1.0)) + 450.0
         if pos == "QB" and is_superflex and draft_pick <= 32:
@@ -178,23 +173,21 @@ def _cost_approach_range(
         nfl_cap_val = 750.0
         cap_label = "UDFA / Day 3 floor"
 
-    # 2. Fantasy replacement cost (what pick/startup capital replaces this PAR tier)
     par_pg = max(0.0, blended_ppg - rep_ppg)
     sf_qb = 1.28 if (pos == "QB" and is_superflex) else (0.75 if pos == "QB" else 1.0)
-    fantasy_replace = (900.0 + (par_pg ** 1.28) * 520.0) * sf_qb
-    fantasy_replace = min(10200.0, max(350.0, fantasy_replace))
+    fantasy_replace = min(10200.0, max(350.0, (900.0 + (par_pg ** 1.28) * 520.0) * sf_qb))
 
-    # Amortize NFL draft capital weight as NFL sample accumulates (high for rookies/Year 1-2)
     yoe = max(0, int(years_exp)) if years_exp is not None else 3
     if is_dynasty:
-        nfl_weight = max(0.18, 0.72 * math.exp(-0.32 * yoe))
+        base_wt = max(0.18, 0.72 * math.exp(-0.32 * yoe))
+        # Modulate NFL capital weight by user's Draft Pedigree Faith lever
+        nfl_weight = max(0.05, min(0.88, base_wt * (1.0 + 0.55 * (draft_faith / 100.0))))
     else:
         nfl_weight = 0.12
 
     mid = nfl_weight * nfl_cap_val + (1.0 - nfl_weight) * fantasy_replace
     lo = min(nfl_cap_val, fantasy_replace) * 0.90 if abs(nfl_cap_val - fantasy_replace) > 600 else mid * 0.85
     hi = max(nfl_cap_val, fantasy_replace) * 1.06 if abs(nfl_cap_val - fantasy_replace) > 600 else mid * 1.15
-    # Keep sensible width on Football Field
     lo = max(150.0, min(mid * 0.92, max(mid * 0.62, lo)))
     hi = min(11000.0, max(mid * 1.08, min(mid * 1.38, hi)))
     return {
@@ -208,8 +201,44 @@ def _cost_approach_range(
     }
 
 
+def _sticky_ppg_and_konami(row: dict[str, Any], sc: LeagueScoring, pos: str) -> tuple[float | None, float | None, float]:
+    """Return (actual_ppg, td_regressed_ppg, qb_rush_share) for an accounting row."""
+    gp = float(row.get("gp") or 0)
+    if gp <= 0:
+        return None, None, 0.0
+    actual_pts = sc.score_stat_row(row)
+    actual_ppg = actual_pts / gp
+
+    # Expected TD points from sticky yardage & touches instead of observed TD spikes
+    py = float(row.get("py") or 0)
+    ry = float(row.get("ry") or 0)
+    rey = float(row.get("rey") or 0)
+    rec = float(row.get("rec") or 0)
+    tgt = float(row.get("tgt") or 0)
+    car = float(row.get("car") or 0)
+    ptd = float(row.get("ptd") or 0)
+    rtd = float(row.get("rtd") or 0)
+    retd = float(row.get("retd") or 0)
+
+    actual_td_pts = ptd * sc.pass_td + rtd * sc.rush_td + retd * sc.rec_td
+    if pos == "QB":
+        exp_td_pts = (py / 155.0) * sc.pass_td + (ry / 115.0 + car * 0.035) * sc.rush_td
+    elif pos == "RB":
+        exp_td_pts = (ry / 145.0 + car * 0.025) * sc.rush_td + (rey / 180.0 + tgt * 0.02) * sc.rec_td
+    else:
+        exp_td_pts = (rey / 155.0 + tgt * 0.032) * sc.rec_td + (ry / 140.0) * sc.rush_td
+
+    regressed_ppg = max(0.0, (actual_pts - actual_td_pts + exp_td_pts) / gp)
+
+    # Konami Code rushing share for QBs
+    rush_share = 0.0
+    if pos == "QB" and actual_pts > 1.0:
+        rush_pts = ry * sc.rush_yd + rtd * sc.rush_td
+        rush_share = max(0.0, min(0.75, rush_pts / actual_pts))
+    return actual_ppg, regressed_ppg, rush_share
+
+
 def _player_volume_and_eff(row26: dict[str, Any], row25: dict[str, Any], pos: str) -> tuple[float, float]:
-    """Compute per-game opportunity volume and efficiency index from accounting rows."""
     gp26 = float(row26.get("gp") or 0)
     gp25 = float(row25.get("gp") or 0)
     w26 = gp26 / (gp26 + 5.0) if gp26 > 0 else 0.0
@@ -226,32 +255,16 @@ def _player_volume_and_eff(row26: dict[str, Any], row25: dict[str, Any], pos: st
         return (w26 * per_game(row26, key) + w25 * per_game(row25, key)) / wtot
 
     if pos == "QB":
-        att_pg = blended("att")
-        car_pg = blended("car")
-        py_pg = blended("py")
-        ry_pg = blended("ry")
-        vol = att_pg + car_pg * 1.8
-        eff = (py_pg / max(1.0, att_pg)) + 0.15 * ry_pg
-        return round(vol, 2), round(eff, 2)
+        att_pg, car_pg, py_pg, ry_pg = blended("att"), blended("car"), blended("py"), blended("ry")
+        return round(att_pg + car_pg * 1.8, 2), round((py_pg / max(1.0, att_pg)) + 0.15 * ry_pg, 2)
     if pos == "RB":
-        car_pg = blended("car")
-        tgt_pg = blended("tgt")
-        ry_pg = blended("ry")
-        rey_pg = blended("rey")
-        vol = car_pg + tgt_pg * 1.65
-        eff = (ry_pg + rey_pg) / max(1.0, car_pg + tgt_pg)
-        return round(vol, 2), round(eff, 2)
-    # WR / TE
-    tgt_pg = blended("tgt")
-    rec_pg = blended("rec")
-    rey_pg = blended("rey")
-    vol = tgt_pg + blended("car") * 0.8
-    eff = rey_pg / max(1.0, tgt_pg) + 1.5 * (rec_pg / max(1.0, tgt_pg))
-    return round(vol, 2), round(eff, 2)
+        car_pg, tgt_pg, ry_pg, rey_pg = blended("car"), blended("tgt"), blended("ry"), blended("rey")
+        return round(car_pg + tgt_pg * 1.65, 2), round((ry_pg + rey_pg) / max(1.0, car_pg + tgt_pg), 2)
+    tgt_pg, rec_pg, rey_pg = blended("tgt"), blended("rec"), blended("rey")
+    return round(tgt_pg + blended("car") * 0.8, 2), round(rey_pg / max(1.0, tgt_pg) + 1.5 * (rec_pg / max(1.0, tgt_pg)), 2)
 
 
 def _run_bayesian_overlay(thesis: UserThesis) -> dict[str, dict[str, float]]:
-    """Run the workbook Bayesian engine if team/gut/player theses are active; return thesis deltas."""
     if not (thesis.team_theses or thesis.gut_calls or thesis.player_nudges):
         return {}
     try:
@@ -259,11 +272,10 @@ def _run_bayesian_overlay(thesis: UserThesis) -> dict[str, dict[str, float]]:
 
         bundle = get_workbook_bundle()
         cfg = thesis.to_engine_config(bundle.config)
-        cfg.simulation_draws = 500  # fast overlay for player projections; league MC runs separately
+        cfg.simulation_draws = 500
         result = run_with_config(cfg)
-        out: dict[str, dict[str, float]] = {}
-        for gsis, scr in result.screener.items():
-            out[gsis] = {
+        return {
+            gsis: {
                 "proj": scr.thesis_pts,
                 "projDefault": scr.default_pts,
                 "sd": scr.thesis_sd,
@@ -272,7 +284,8 @@ def _run_bayesian_overlay(thesis: UserThesis) -> dict[str, dict[str, float]]:
                 "titleOddsPp": scr.title_odds_pp,
                 "deltaRatio": (scr.thesis_pts / scr.default_pts) if scr.default_pts > 0.1 else 1.0,
             }
-        return out
+            for gsis, scr in result.screener.items()
+        }
     except Exception:
         return {}
 
@@ -282,11 +295,10 @@ def _pct_ranks(values: dict[str, float]) -> dict[str, int]:
         return {}
     ordered = sorted(values.values())
     n = len(ordered)
-    out: dict[str, int] = {}
-    for k, v in values.items():
-        below = sum(1 for x in ordered if x < v)
-        out[k] = max(1, min(99, int(round(100.0 * below / max(1, n - 1))))) if n > 1 else 50
-    return out
+    return {
+        k: (max(1, min(99, int(round(100.0 * sum(1 for x in ordered if x < v) / max(1, n - 1))))) if n > 1 else 50)
+        for k, v in values.items()
+    }
 
 
 def compute_valuations(
@@ -295,11 +307,10 @@ def compute_valuations(
     *,
     sleeper_index: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Compute the full four-pillar valuation universe for all NFL skill players."""
+    """Compute the full four-pillar valuation universe under all 8 niche football levers."""
     th = thesis or UserThesis()
     is_dyn = th.mode == "dynasty"
     sc = scoring or default_scoring(is_dynasty=is_dyn, is_superflex=th.superflex)
-    # Respect thesis mode override while keeping compiled Sleeper scoring rules
     effective_dynasty = is_dyn
     effective_sf = sc.is_superflex if scoring is not None else th.superflex
     num_qbs = 2 if effective_sf else 1
@@ -312,14 +323,10 @@ def compute_valuations(
 
     base = _load_base_accounting()
     market_idx = load_market_index(
-        is_dynasty=effective_dynasty,
-        num_qbs=num_qbs,
-        num_teams=sc.num_teams,
-        ppr=sc.rec,
+        is_dynasty=effective_dynasty, num_qbs=num_qbs, num_teams=sc.num_teams, ppr=sc.rec
     )
     eng_overlay = _run_bayesian_overlay(th)
 
-    # Reverse map gsis_id -> sleeper_id if sleeper_index provided
     gsis_to_sleeper: dict[str, str] = {}
     if sleeper_index:
         for sid, srec in sleeper_index.items():
@@ -330,9 +337,19 @@ def compute_valuations(
     rep_map = sc.positional_replacement_ppg()
     scale_key = f"{'dynasty' if effective_dynasty else 'redraft'}_{'sf' if effective_sf else '1qb'}"
     pos_scales = POS_VALUE_SCALE[scale_key]
-    horizon = th.horizon_years if effective_dynasty else 1
+    horizon = th.effective_horizon
+    r_mid = th.effective_discount
 
-    # Step 1: Collect raw metrics per player across the universe
+    # Precompute lever scalars (-1.0 .. +1.0)
+    t_recency = th.recency_tilt / 100.0
+    t_td = th.td_skeptic / 100.0
+    t_konami = th.konami_qb / 100.0
+    t_ceil = th.ceiling_floor / 100.0
+    t_ve = th.vol_vs_eff / 100.0
+    t_draft = th.draft_faith / 100.0
+    t_rb = th.rb_cliff / 100.0
+
+    # Step 1: Gather raw accounting & apply Recency, TD Skepticism, Konami Code, Team σ, Player Aura
     raw_records: dict[str, dict[str, Any]] = {}
     pos_buckets: dict[str, list[str]] = {"QB": [], "RB": [], "WR": [], "TE": []}
 
@@ -354,7 +371,6 @@ def compute_valuations(
         if not sid and mkt and mkt.get("sleeperId"):
             sid = str(mkt["sleeperId"])
 
-        # Age & draft capital (best available across nflverse, meta, and FantasyCalc)
         age = r26.get("age")
         if age is None and mkt and mkt.get("age"):
             age = float(mkt["age"])
@@ -372,51 +388,82 @@ def compute_valuations(
         if years_exp is None and mkt and mkt.get("yoe") is not None:
             years_exp = mkt.get("yoe")
 
-        # Score 2026, 2025, 2024 under compiled league scoring rules
-        gp26 = float(r26.get("gp") or 0)
-        gp25 = float(r25.get("gp") or 0)
-        gp24 = float(r24.get("gp") or 0)
-        ppg26 = (sc.score_stat_row(r26) / gp26) if gp26 > 0 else None
-        ppg25 = (sc.score_stat_row(r25) / gp25) if gp25 > 0 else None
-        ppg24 = (sc.score_stat_row(r24) / gp24) if gp24 > 0 else None
+        gp26, gp25, gp24 = float(r26.get("gp") or 0), float(r25.get("gp") or 0), float(r24.get("gp") or 0)
+        act26, reg26, kon26 = _sticky_ppg_and_konami(r26, sc, pos)
+        act25, reg25, kon25 = _sticky_ppg_and_konami(r25, sc, pos)
+        act24, reg24, kon24 = _sticky_ppg_and_konami(r24, sc, pos)
+
+        # Lever 3: TD Luck Skepticism (-1 Fade TD Spikes -> regressed PPG; +1 Ride Hot TDs)
+        def td_blend(act: float | None, reg: float | None) -> float | None:
+            if act is None or reg is None:
+                return act
+            if t_td < 0:
+                alpha = min(0.85, -t_td * 0.85)
+                return act * (1.0 - alpha) + reg * alpha
+            if t_td > 0:
+                td_excess = act - reg
+                return max(0.0, act + td_excess * (t_td * 0.45))
+            return act
+
+        ppg26 = td_blend(act26, reg26)
+        ppg25 = td_blend(act25, reg25)
+        ppg24 = td_blend(act24, reg24)
+
+        # Blended QB rushing share for Konami Code lever
+        qb_rush_share = 0.0
+        if pos == "QB":
+            k_num = (kon26 * gp26 if act26 is not None else 0.0) + (kon25 * gp25 * 0.7 if act25 is not None else 0.0) + (kon24 * gp24 * 0.4 if act24 is not None else 0.0)
+            k_den = (gp26 if act26 is not None else 0.0) + (gp25 * 0.7 if act25 is not None else 0.0) + (gp24 * 0.4 if act24 is not None else 0.0)
+            qb_rush_share = (k_num / k_den) if k_den > 0 else 0.0
 
         pos_mult = sc.scoring_multiplier_vs_ppr(pos)
         eng_proj = eng_ov.get("proj") if eng_ov else eng_base.get("proj")
         if eng_proj is not None:
             eng_proj = float(eng_proj) * pos_mult
 
-        # Blend Bayesian engine + 2026 actuals + 2025 actuals + 2024 multi-year anchor
+        # Lever 4: Recency vs Track Record (-1 = 3-yr body of work; +1 = 2026 hot hand)
+        w_eng_mult = 1.0 - 0.30 * t_recency
+        w26_mult = max(0.25, 1.0 + 1.35 * t_recency)
+        w25_mult = max(0.20, 1.0 - 0.65 * t_recency)
+        w24_mult = max(0.0, 1.0 - 0.95 * t_recency)
+
         num, den = 0.0, 0.0
         if eng_proj is not None and eng_proj > 0:
-            num += eng_proj * 4.5
-            den += 4.5
+            w = 4.5 * w_eng_mult
+            num += eng_proj * w
+            den += w
         if ppg26 is not None and gp26 > 0:
-            w = min(6.0, gp26) * 0.85
+            w = min(6.0, gp26) * 0.85 * w26_mult
             num += ppg26 * w
             den += w
         if ppg25 is not None and gp25 > 0:
-            w = min(14.0, gp25) * 0.40
+            w = min(14.0, gp25) * 0.42 * w25_mult
             num += ppg25 * w
             den += w
-        if ppg24 is not None and gp24 >= 6:
-            w = min(14.0, gp24) * (0.32 if gp25 < 10 else 0.16)
+        if ppg24 is not None and gp24 >= 6 and w24_mult > 0:
+            w = min(14.0, gp24) * (0.34 if gp25 < 10 else 0.18) * w24_mult
             num += ppg24 * w
             den += w
 
+        dc_score = _draft_capital_score(draft_pick, pos)
         if den > 0:
             base_ppg = num / den
         else:
-            # Rookie/injury prior anchored to draft capital
-            dc = _draft_capital_score(draft_pick, years_exp, pos)
-            base_ppg = rep_map[pos] * (0.65 + 0.55 * (dc / 100.0))
+            base_ppg = rep_map[pos] * (0.65 + 0.55 * (dc_score / 100.0))
 
-        # Apply explicit Team Thesis σ & Player Aura Nudge even outside workbook 406
+        # Lever 2: Konami Code (QB rushing premium vs pocket purist)
+        konami_mult = 1.0
+        if pos == "QB" and abs(t_konami) >= 0.05:
+            # League avg QB rush share ~0.16; dual-threat stars ~0.30-0.42; pocket ~0.04-0.08
+            rush_edge = qb_rush_share - 0.16
+            konami_mult = max(0.76, min(1.28, 1.0 + t_konami * rush_edge * 1.15))
+
+        # Team σ thesis
         team_mult = 1.0
         t_knobs = th.team_theses.get(team)
         if t_knobs:
             off_z = float(t_knobs.get("off_z") or 0.0)
             pass_z = float(t_knobs.get("pass_z") or 0.0)
-            # If Bayesian engine already applied team_overrides for this player, apply residual only
             if eng_ov and abs(eng_ov.get("deltaRatio", 1.0) - 1.0) > 1e-4:
                 team_mult = 1.0 + 0.35 * (eng_ov["deltaRatio"] - 1.0)
             else:
@@ -429,9 +476,8 @@ def compute_valuations(
         if p_nudge:
             nudge_mult = max(0.65, min(1.35, 1.0 + float(p_nudge.get("boost_pct") or 0.0) / 100.0))
 
-        thesis_ppg = base_ppg * team_mult * nudge_mult
+        thesis_ppg = base_ppg * konami_mult * team_mult * nudge_mult
 
-        # Weekly volatility SD
         wk_vals = base["weeklyPpr"].get(gid) or []
         if eng_ov.get("sd") is not None:
             weekly_sd = float(eng_ov["sd"]) * pos_mult
@@ -443,7 +489,6 @@ def compute_valuations(
             weekly_sd = max(3.0, thesis_ppg * 0.42)
 
         vol_pg, eff_idx = _player_volume_and_eff(r26, r25, pos)
-        dc_score = _draft_capital_score(draft_pick, years_exp, pos)
         consistency_raw = max(0.0, 1.0 - (weekly_sd / max(4.0, thesis_ppg + 2.0)))
 
         raw_records[gid] = {
@@ -455,11 +500,10 @@ def compute_valuations(
             "age": round(age, 1),
             "draftPick": draft_pick,
             "yearsExp": years_exp,
-            "ppg26": round(ppg26, 2) if ppg26 is not None else None,
-            "ppg25": round(ppg25, 2) if ppg25 is not None else None,
             "basePpg": round(base_ppg, 2),
             "thesisPpg": round(thesis_ppg, 2),
             "weeklySd": round(weekly_sd, 2),
+            "qbRushShare": round(qb_rush_share, 3),
             "teamMult": round(team_mult, 3),
             "nudgeMult": round(nudge_mult, 3),
             "volPg": vol_pg,
@@ -475,17 +519,18 @@ def compute_valuations(
         }
         pos_buckets[pos].append(gid)
 
-    # Step 2: Positional percentile ranks (for 6-axis Radar chart & open factor weight tilts)
+    # Step 2: Positional percentile ranks & avg positional SD
     pos_percentiles: dict[str, dict[str, int]] = {gid: {} for gid in raw_records}
+    pos_avg_sd: dict[str, float] = {}
     for pos, gids in pos_buckets.items():
         if not gids:
             continue
+        pos_avg_sd[pos] = statistics.mean(raw_records[g]["weeklySd"] for g in gids)
         p_prod = _pct_ranks({g: raw_records[g]["thesisPpg"] for g in gids})
         p_vol = _pct_ranks({g: raw_records[g]["volPg"] for g in gids})
         p_eff = _pct_ranks({g: raw_records[g]["effIdx"] for g in gids})
         p_cons = _pct_ranks({g: raw_records[g]["consistencyRaw"] for g in gids})
-        # Age runway: higher age_multiplier 3 years out = better dynasty runway
-        p_age = _pct_ranks({g: age_multiplier(pos, raw_records[g]["age"] + 2.5, th.age_decay_scale) for g in gids})
+        p_age = _pct_ranks({g: age_multiplier(pos, raw_records[g]["age"] + 2.5, rb_cliff=th.rb_cliff) for g in gids})
         p_dc = _pct_ranks({g: raw_records[g]["dcScore"] for g in gids})
         for g in gids:
             pos_percentiles[g] = {
@@ -498,69 +543,49 @@ def compute_valuations(
             }
 
     # Step 3: Pillar 1 (Income DCF) + Pillar 4 (Cost Approach) + Empirical Leverage
-    dcf_raw_by_gid: dict[str, float] = {}
     valuations: dict[str, dict[str, Any]] = {}
-
-    weight_sum = max(
-        1.0,
-        th.w_production + th.w_volume + th.w_efficiency + th.w_age + th.w_draft_capital + th.w_consistency,
-    )
-
     for gid, rec in raw_records.items():
         pos = rec["pos"]
         pcts = pos_percentiles[gid]
         rep = rep_map[pos]
         games_base = DURABILITY_GAMES[pos]
 
-        # Open factor-weight tilt: compares user's custom factor weights vs balanced baseline
-        # When user sets a weight to 0%, that factor's contribution is completely removed.
-        user_factor_score = (
-            th.w_production * pcts["production"]
-            + th.w_volume * pcts["volume"]
-            + th.w_efficiency * pcts["efficiency"]
-            + th.w_age * pcts["ageRunway"]
-            + th.w_draft_capital * pcts["draftCapital"]
-            + th.w_consistency * pcts["consistency"]
-        ) / weight_sum
-        base_factor_score = (
-            100 * pcts["production"]
-            + 100 * pcts["volume"]
-            + 100 * pcts["efficiency"]
-            + 100 * pcts["ageRunway"]
-            + 100 * pcts["draftCapital"]
-            + 50 * pcts["consistency"]
-        ) / 550.0
-        # Tilt centered at 1.0; visibly moves rankings when weights shift or zero out
-        factor_tilt = max(0.62, min(1.48, 1.0 + (user_factor_score - base_factor_score) * 0.0085))
+        # Lever 6: Volume vs Big-Play Efficiency tilt
+        ve_tilt = 1.0 + t_ve * ((pcts["efficiency"] - pcts["volume"]) / 100.0) * 0.24
+        # Lever 5: Ceiling vs Floor (reward/penalize weekly σ relative to positional avg)
+        sd_delta = rec["weeklySd"] - pos_avg_sd.get(pos, 7.0)
+        cf_ppg_adj = t_ceil * 0.42 * sd_delta
+        eff_ppg0 = max(0.5, rec["thesisPpg"] + cf_ppg_adj)
 
-        # Project Year 1..H cash flows (expected PAR discounted by user discount_rate)
+        # Lever 1: RB Cliff positional macro tilt (Zero-RB discounts RB relative to WR)
+        pos_macro = 1.0
+        if pos == "RB":
+            pos_macro = 1.0 + 0.14 * t_rb
+        elif pos == "WR" and t_rb < 0:
+            pos_macro = 1.0 + 0.08 * (-t_rb)
+
+        factor_tilt = max(0.68, min(1.42, ve_tilt * pos_macro))
+
         age0 = rec["age"]
-        cur_age_mult = max(0.35, age_multiplier(pos, age0, th.age_decay_scale))
+        cur_age_mult = max(0.35, age_multiplier(pos, age0, rb_cliff=th.rb_cliff))
         cash_flows = []
-        pv_mid = 0.0
-        pv_low = 0.0
-        pv_high = 0.0
-        r_mid = th.discount_rate
+        pv_mid = pv_low = pv_high = 0.0
         r_low = min(0.45, r_mid + 0.05)
         r_high = max(0.03, r_mid - 0.04)
 
         for yr_idx in range(horizon):
             age_t = age0 + yr_idx
-            rel_age = age_multiplier(pos, age_t, th.age_decay_scale) / cur_age_mult
-            # Young pre-peak players with high draft capital get modest developmental curve
+            rel_age = age_multiplier(pos, age_t, rb_cliff=th.rb_cliff) / cur_age_mult
             dev_bump = 1.0 + (0.045 * yr_idx if (age_t <= AGE_CURVE[pos][0] and yr_idx <= 2 and rec["dcScore"] >= 60) else 0.0)
-            proj_ppg_t = rec["thesisPpg"] * rel_age * dev_bump
-            # Include soft floor above replacement so bench upside isn't zeroed abruptly
+            proj_ppg_t = eff_ppg0 * rel_age * dev_bump
             raw_par_pg = proj_ppg_t - rep
             par_pg = raw_par_pg if raw_par_pg > 0 else max(0.0, (proj_ppg_t - rep * 0.72) * 0.25)
             ann_par = par_pg * games_base
             df_mid = 1.0 / ((1.0 + r_mid) ** yr_idx)
-            df_low = 1.0 / ((1.0 + r_low) ** yr_idx)
-            df_high = 1.0 / ((1.0 + r_high) ** yr_idx)
             pv_t = ann_par * df_mid
             pv_mid += pv_t
-            pv_low += max(0.0, ann_par * 0.86) * df_low
-            pv_high += (ann_par * 1.14) * df_high
+            pv_low += max(0.0, ann_par * 0.86) / ((1.0 + r_low) ** yr_idx)
+            pv_high += (ann_par * 1.14) / ((1.0 + r_high) ** yr_idx)
             cash_flows.append(
                 {
                     "year": 2026 + yr_idx,
@@ -573,11 +598,11 @@ def compute_valuations(
                 }
             )
 
-        # Convert PV(PAR) onto unified 0..10,000+ equity scale with smooth elite tail (no flat cap)
         norm_anchor = (560.0 * (horizon / 5.0) ** 0.72) if effective_dynasty else 175.0
         pos_scale = pos_scales[pos]
-        # Blend slight draft-capital option value for young/rookie players in dynasty
-        option_val = (rec["dcScore"] * 10.0 * (th.w_draft_capital / 100.0)) if (effective_dynasty and age0 <= 24.5) else 0.0
+        # Lever 7: Draft Pedigree Faith controls young-player draft capital option value
+        draft_opt_scale = max(0.0, 1.0 + 1.2 * t_draft)
+        option_val = (rec["dcScore"] * 10.0 * draft_opt_scale) if (effective_dynasty and age0 <= 25.0) else 0.0
 
         def to_equity(pv_val: float) -> int:
             raw = ((max(0.0, pv_val) / max(45.0, norm_anchor)) ** 0.88) * 8600.0 * pos_scale * factor_tilt + option_val
@@ -588,20 +613,11 @@ def compute_valuations(
         dcf_mid = to_equity(pv_mid)
         dcf_low = min(dcf_mid - 150, to_equity(pv_low))
         dcf_high = max(dcf_mid + 150, to_equity(pv_high))
-        dcf_raw_by_gid[gid] = pv_mid
 
-        # Pillar 4: Cost Approach
         cost = _cost_approach_range(
-            rec["draftPick"],
-            rec["yearsExp"],
-            pos,
-            rec["thesisPpg"],
-            rep,
-            effective_dynasty,
-            effective_sf,
+            rec["draftPick"], rec["yearsExp"], pos, rec["thesisPpg"], rep, effective_dynasty, effective_sf, th.draft_faith
         )
 
-        # Pillar 3: Precedent Transactions (FantasyCalc live trade values)
         mkt = rec["market"]
         precedent = (
             {
@@ -617,37 +633,13 @@ def compute_valuations(
                 "available": True,
             }
             if mkt and mkt.get("value")
-            else {
-                "low": None,
-                "mid": None,
-                "high": None,
-                "trend30Day": None,
-                "overallRank": None,
-                "positionRank": None,
-                "tier": None,
-                "tradeFreq": None,
-                "rosterPct": None,
-                "available": False,
-            }
+            else {"low": None, "mid": None, "high": None, "trend30Day": None, "overallRank": None, "positionRank": None, "tier": None, "tradeFreq": None, "rosterPct": None, "available": False}
         )
 
-        # Empirical Leverage Index (derived from team scoring share + usage concentration + scarcity)
         tm_tot = base["teamPpr"].get(rec["team"], 0.0)
         p_tot = float((rec["r26"] or {}).get("ppr") or 0.0)
         team_share = (p_tot / tm_tot) if tm_tot > 20.0 else 0.14
-        lev_score = int(
-            round(
-                max(
-                    12.0,
-                    min(
-                        98.0,
-                        0.42 * pcts["volume"]
-                        + 0.28 * min(100.0, team_share * 320.0)
-                        + 0.30 * pcts["production"],
-                    ),
-                )
-            )
-        )
+        lev_score = int(round(max(12.0, min(98.0, 0.42 * pcts["volume"] + 0.28 * min(100.0, team_share * 320.0) + 0.30 * pcts["production"]))))
         lev_tier = "High Leverage" if lev_score >= 75 else ("Core" if lev_score >= 48 else "Depth / Spec")
 
         valuations[gid] = {
@@ -662,6 +654,7 @@ def compute_valuations(
             "thesisPpg": rec["thesisPpg"],
             "basePpg": rec["basePpg"],
             "weeklySd": rec["weeklySd"],
+            "qbRushShare": rec["qbRushShare"],
             "teamMult": rec["teamMult"],
             "nudgeMult": rec["nudgeMult"],
             "factorTilt": round(factor_tilt, 3),
@@ -673,41 +666,24 @@ def compute_valuations(
                 "score": lev_score,
                 "tier": lev_tier,
                 "teamSharePct": round(team_share * 100.0, 1),
-                "note": (
-                    f"{rec['name']} accounts for {team_share * 100:.1f}% of {rec['team'] or 'team'} skill scoring "
-                    f"(P{pcts['volume']} {pos} volume, P{pcts['production']} production)."
-                ),
+                "note": f"{rec['name']} accounts for {team_share * 100:.1f}% of {rec['team'] or 'team'} skill scoring (P{pcts['volume']} {pos} volume, P{pcts['production']} production).",
             },
             "pillars": {
-                "income": {
-                    "low": max(50, dcf_low),
-                    "mid": dcf_mid,
-                    "high": dcf_high,
-                    "pvPar": round(pv_mid, 1),
-                    "cashFlows": cash_flows,
-                },
+                "income": {"low": max(50, dcf_low), "mid": dcf_mid, "high": dcf_high, "pvPar": round(pv_mid, 1), "cashFlows": cash_flows},
                 "comps": {"low": None, "mid": None, "high": None, "peers": []},
                 "precedent": precedent,
                 "cost": cost,
             },
-            "engineTitlePp": (
-                rec["engOv"].get("titleOddsPp")
-                if rec["engOv"]
-                else (rec["engSnap"].get("titleOddsPp") if rec["engSnap"] else None)
-            ),
-            "engineRos": (
-                rec["engOv"].get("ros")
-                if rec["engOv"]
-                else (rec["engSnap"].get("ros") if rec["engSnap"] else None)
-            ),
+            "engineTitlePp": rec["engOv"].get("titleOddsPp") if rec["engOv"] else (rec["engSnap"].get("titleOddsPp") if rec["engSnap"] else None),
+            "engineRos": rec["engOv"].get("ros") if rec["engOv"] else (rec["engSnap"].get("ros") if rec["engSnap"] else None),
         }
 
-    # Step 4: Pillar 2 — Comparable Players (Trading Comps) using real metric z-scores within position
+    # Step 4: Pillar 2 — Comparable Players (Trading Comps)
     for pos, gids in pos_buckets.items():
         priced = [g for g in gids if valuations[g]["pillars"]["precedent"]["available"]]
         if not priced:
             continue
-        # Compute positional mean/sd over priced peers so elite tiers compare to elite peers
+
         def _stats(vals: list[float]) -> tuple[float, float]:
             m = statistics.mean(vals)
             s = statistics.pstdev(vals) if len(vals) > 1 else 1.0
@@ -767,30 +743,26 @@ def compute_valuations(
                     ],
                 }
 
-    # Step 5: Compute Razzle Composite & Mispricing Edge
+    # Step 5: Composite & Mispricing Edge
     for gid, v in valuations.items():
         inc = v["pillars"]["income"]["mid"]
         cmp_val = v["pillars"]["comps"]["mid"]
         prec_val = v["pillars"]["precedent"]["mid"]
         cost_val = v["pillars"]["cost"]["mid"]
-
-        # Market benchmark prefers Precedent Transactions (real trades), falls back to Peer Comps
         mkt_bench = prec_val if prec_val is not None else cmp_val
         parts = [(0.50, inc), (0.12, cost_val)]
         if cmp_val is not None:
             parts.append((0.18, cmp_val))
         if prec_val is not None:
             parts.append((0.20, prec_val))
-        w_sum = sum(w for w, _ in parts)
-        composite = int(round(sum(w * val for w, val in parts) / w_sum))
+        composite = int(round(sum(w * val for w, val in parts) / sum(w for w, _ in parts)))
 
         if mkt_bench is not None and mkt_bench > 0:
             edge = inc - mkt_bench
             edge_pct = round(100.0 * edge / max(400.0, float(mkt_bench)), 1)
             signal = "Undervalued" if edge_pct >= 12.0 else ("Overvalued" if edge_pct <= -12.0 else "Fair Value")
         else:
-            edge = None
-            edge_pct = None
+            edge = edge_pct = None
             signal = "Unpriced"
 
         v["intrinsicValue"] = inc
@@ -802,7 +774,6 @@ def compute_valuations(
         v["mispricingPct"] = edge_pct
         v["signal"] = signal
 
-    # Overall ranks by intrinsic value
     ranked = sorted(valuations.values(), key=lambda x: (-x["intrinsicValue"], x["name"]))
     pos_cnt: dict[str, int] = {}
     for idx, row in enumerate(ranked, start=1):
@@ -818,6 +789,7 @@ def compute_valuations(
         "marketIndex": market_idx,
         "scoring": sc.to_dict(),
         "thesis": th.active_summary(),
+        "shareToken": th.to_share_token(),
         "mode": "dynasty" if effective_dynasty else "redraft",
         "superflex": effective_sf,
     }

@@ -67,25 +67,35 @@ def build_nfl_skill_context(
         comps = engine_comps(gsis, pos, {}, full)
 
     owners = []
-    if league_snapshot and sleeper_id:
+    league_name = ""
+    if league_snapshot:
+        league_name = str(((league_snapshot.get("league") or {}).get("name")) or "")
+        from razzle.market import norm_name
+
+        want_norm = norm_name(name or (season_player or {}).get("name") or "")
         for team_row in league_snapshot.get("teams") or []:
             label = team_row.get("label") or ""
+            matched = False
             for key in ("starters", "bench"):
                 for entry in team_row.get(key) or []:
-                    pid = entry[0] if isinstance(entry, tuple) else None
-                    if pid and str(pid) == str(sleeper_id):
-                        owners.append(label)
-    elif league_snapshot and gsis and sleeper_index:
-        for team_row in league_snapshot.get("teams") or []:
-            label = team_row.get("label") or ""
-            for key in ("starters", "bench"):
-                for entry in team_row.get(key) or []:
-                    pid = entry[0] if isinstance(entry, tuple) else None
-                    if not pid:
-                        continue
-                    rec = sleeper_index.get(str(pid)) or {}
-                    if (rec.get("gsis_id") or "") == gsis:
-                        owners.append(label)
+                    pid, ename = entry if isinstance(entry, tuple) else (None, str(entry))
+                    if sleeper_id and pid and str(pid) == str(sleeper_id):
+                        matched = True
+                        break
+                    if gsis and pid and sleeper_index:
+                        rec = sleeper_index.get(str(pid)) or {}
+                        if (rec.get("gsis_id") or "") == gsis:
+                            matched = True
+                            break
+                    if want_norm and ename and norm_name(ename) == want_norm:
+                        matched = True
+                        break
+                if matched:
+                    break
+            if matched and label not in owners:
+                owners.append(label)
+    if league_name:
+        bio["__league_name__"] = league_name
 
     return PlayerSheetContext(
         kind="nfl_skill",
@@ -171,8 +181,8 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
 
     x_max = max(10000.0, max(all_nums) * 1.12)
     x_max = math.ceil(x_max / 1000.0) * 1000.0 if x_max > 1000 else 2000.0
-    width, height = 700, 265
-    pad_l, pad_r, pad_t, pad_b = 172, 34, 44, 40
+    width, height = 700, 224
+    pad_l, pad_r, pad_t, pad_b = 172, 34, 38, 32
     inner_w = width - pad_l - pad_r
 
     def x_pos(v: float) -> float:
@@ -210,8 +220,8 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
         )
 
     # Four horizontal Football Field bars
-    row_h = 44
-    bar_h = 22
+    row_h = 37
+    bar_h = 20
     bars_svg = []
     for idx, (label, lo, mid, hi, color, sub) in enumerate(bars):
         cy = pad_t + 16 + idx * row_h
@@ -460,10 +470,10 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         draft_bits.append(f'Razzle #{val["intrinsicRank"]} ({pos}{val.get("intrinsicPosRank")})')
 
     key_stats = [
-        ("Market (Trades)", _fmt_int(market)),
-        ("Proj PPG", _fmt_num(val.get("thesisPpg") if val else eng.get("proj"), 1)),
-        ("Weekly σ", _fmt_num(val.get("weeklySd") if val else eng.get("sd"), 1)),
-        ("Leverage", f"{val['leverage']['score']} · {val['leverage']['tier']}" if val.get("leverage") else "—"),
+        ("Market (Trades)", _fmt_int(market), False),
+        ("Proj PPG", _fmt_num(val.get("thesisPpg") if val else eng.get("proj"), 1), False),
+        ("Weekly σ", _fmt_num(val.get("weeklySd") if val else eng.get("sd"), 1), True),
+        ("Leverage", f"{val['leverage']['score']} · {val['leverage']['tier']}" if val.get("leverage") else "—", False),
     ]
 
     header = f"""
@@ -482,9 +492,9 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
     {price_html}
     <div class="ticker-keys">
       {"".join(
-        f'<div class="ticker-key"><span class="label">{escape(label)}</span>'
+        f'<div class="ticker-key"><span class="label{" keep-case" if kc else ""}">{escape(label)}</span>'
         f'<span class="value">{escape(v)}</span></div>'
-        for label, v in key_stats
+        for label, v, kc in key_stats
       )}
     </div>
   </div>
@@ -501,19 +511,19 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
   <input type="hidden" name="nudge_gsis" value="{escape(ctx.gsis_id)}">
   <input type="hidden" name="nudge_name" value="{escape(ctx.name)}">
   <input type="hidden" name="return_to" value="/player?gsis={urllib.parse.quote(ctx.gsis_id)}&season={ctx.season}">
-  <label class="nudge-label">Quantify your gut on {escape(ctx.name)}:
+  <label class="nudge-label">Gut nudge on {escape(ctx.name)}:
     <input type="range" name="nudge_pct" min="-25" max="25" step="5" value="{nudge_val}"
       oninput="this.nextElementSibling.textContent=(this.value>0?'+':'')+this.value+'%'">
     <strong class="nudge-readout">{nudge_val:+d}%</strong>
   </label>
-  <button type="submit" class="primary btn-sm">Apply to DCF</button>
+  <button type="submit" class="primary btn-sm">Apply</button>
+  <button type="button" class="btn-export btn-sm" data-open-drawer>Tune 8 Levers ⚙</button>
 </form>
-<p class="sheet-note">Active thesis: <strong>{thesis_bar}</strong> · <a href="/home#thesis-desk">Edit full formula &amp; weights →</a></p>
+<p class="sheet-note" style="margin-bottom:0;">Active model: <strong>{thesis_bar}</strong></p>
 """
         ff_section = _section(
             "Valuation Football Field (4-Pillar CBV Framework)",
             render_football_field_svg(val, escape) + nudge_form,
-            "All four valuation approaches on one 0–10,000 equity axis. Dashed vertical line = live Precedent Transaction market price.",
         )
 
     # 2. Staff Desk Notes (Real, data-backed staff observations — zero AI copy, zero Sample stub)
@@ -563,23 +573,31 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         "Recorded nflverse PPR vs Bayesian weekly forecast and ±1σ volatility band.",
     )
 
-    # 5. Comparable Players (Trading Comps)
-    comp_items = ""
+    # 5. Comparable Players (Aligned 4-column Trading Comps table — zero awkward wrapping!)
+    comp_rows = ""
     for c in ctx.comps:
         if "marketValue" in c:
-            comp_items += (
-                f'<li><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
-                f'{escape(c.get("name") or c["gsisId"])}</a> '
-                f'<span class="meta">{escape(c.get("team") or "")} · Age {escape(_fmt_num(c.get("age"), 1))} · '
-                f'{c["similarity"]}% match · Mkt {_fmt_int(c.get("marketValue"))} · DCF {_fmt_int(c.get("intrinsicValue"))}</span></li>'
+            comp_rows += (
+                f'<tr><td><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
+                f'<strong>{escape(c.get("name") or c["gsisId"])}</strong></a> '
+                f'<span class="meta">{escape(c.get("team") or "")} · {escape(_fmt_num(c.get("age"), 0))}y</span></td>'
+                f'<td class="num nowrap">{c["similarity"]}%</td>'
+                f'<td class="num nowrap">{_fmt_int(c.get("marketValue"))}</td>'
+                f'<td class="num nowrap"><strong>{_fmt_int(c.get("intrinsicValue"))}</strong></td></tr>'
             )
         else:
-            comp_items += (
-                f'<li><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
-                f'{escape(c.get("name") or c["gsisId"])}</a> '
-                f'<span class="meta">{escape(_fmt_num(c.get("titleOddsPp"), 1))} pp · ROS {escape(_fmt_num(c.get("ros"), 1))}</span></li>'
+            comp_rows += (
+                f'<tr><td><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
+                f'<strong>{escape(c.get("name") or c["gsisId"])}</strong></a></td>'
+                f'<td class="num">—</td><td class="num">{escape(_fmt_num(c.get("titleOddsPp"), 1))} pp</td>'
+                f'<td class="num">{escape(_fmt_num(c.get("ros"), 1))}</td></tr>'
             )
-    comps = _section("Comparable players (Trading Comps)", f"<ul class='comp-list'>{comp_items or '<li>No peer comps found.</li>'}</ul>")
+    comps = _section(
+        "Comparable players (Trading Comps)",
+        "<table class='sheet-table compact'><thead><tr><th>Peer</th><th class='num'>Match</th><th class='num'>Mkt</th><th class='num'>DCF</th></tr></thead><tbody>"
+        + (comp_rows or "<tr><td colspan='4'>No peer comps found.</td></tr>")
+        + "</tbody></table>",
+    )
 
     # 6. In-League Precedent Trades (if player was traded in user's connected Sleeper league)
     trades_section = ""
@@ -699,8 +717,12 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
     game_log = _disclosure("Game log", f"{ctx.season} weekly ledger", log_head + (log_rows or "<tr><td colspan='7'>No weekly rows.</td></tr>") + "</tbody></table>", opened=False)
 
     league = ""
+    lg_name = ctx.bio.get("__league_name__") or ""
     if ctx.league_owners:
-        league = _section("Your league", "<p>Rostered on: <strong>" + escape(", ".join(ctx.league_owners)) + "</strong></p>")
+        lg_bit = f" ({escape(lg_name)})" if lg_name else ""
+        league = _section("Your league", f"<p>Rostered on: <strong>{escape(', '.join(ctx.league_owners))}</strong>{lg_bit}</p>")
+    elif lg_name:
+        league = _section("Your league", f"<p class='sheet-note'>Currently unrostered (Free Agent) in <strong>{escape(lg_name)}</strong>.</p>")
     elif ctx.kind == "nfl_skill":
         league = _section("Your league", "<p class='sheet-note'>Connect a Sleeper league on <a href='/home'>Home</a> to see roster ownership &amp; trade fits here.</p>")
 

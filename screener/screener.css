@@ -111,9 +111,55 @@ select:disabled {
 
 .toolbar {
   background: var(--bg-warm);
-  border: 3px solid var(--ink);
-  margin: 0 12px 10px;
+  border: 2.5px solid var(--ink);
+  margin: 8px 12px 6px;
+  padding: 6px 10px;
+  gap: 8px;
   border-radius: var(--radius);
+}
+
+.view-tabs {
+  display: inline-flex;
+  border: 2px solid var(--ink);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-card);
+}
+.vtab {
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 4px 10px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  text-transform: uppercase;
+  cursor: pointer;
+  background: transparent;
+  color: var(--ink-medium);
+}
+.vtab.on {
+  background: var(--ink);
+  color: var(--bg-card);
+}
+th.keep-case { text-transform: none; }
+td.edge-cell.edge-up { color: var(--semantic-green); font-weight: 700; }
+td.edge-cell.edge-down { color: var(--red); font-weight: 700; }
+footer.screener-footer {
+  justify-content: space-between;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--ink-light);
+}
+.screener-app input[type="search"] {
+  min-width: 170px;
+  flex: 1 1 170px;
+  max-width: 240px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.screener-app .player {
+  min-width: 240px;
 }
 
 .switch, .chips { display: flex; gap: 8px; align-items: center; }

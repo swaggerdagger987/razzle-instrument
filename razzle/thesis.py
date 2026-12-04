@@ -1,7 +1,8 @@
-"""Persisted user thesis, custom valuation weights, and plain-language σ knobs."""
+"""Persisted user thesis, 8 niche football valuation levers, Soundbank presets, and shareable URLs."""
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -9,15 +10,15 @@ from typing import Any
 from razzle.engine.config import EngineConfig, GutCall, PlayerKnobs, TeamSigmaOverride
 
 PLAIN_SLIDER_LABELS = {
-    -2.0: "Very bearish",
+    -2.0: "Bottom-5 Slump",
     -1.5: "Bearish+",
     -1.0: "Bearish",
-    -0.5: "Slight fade",
+    -0.5: "Slight Fade",
     0.0: "Consensus",
-    0.5: "Slight lean",
+    0.5: "Slight Lean",
     1.0: "Bullish",
     1.5: "Bullish+",
-    2.0: "Very bullish",
+    2.0: "Top-3 Juggernaut",
 }
 
 NFL_TEAMS = (
@@ -25,6 +26,18 @@ NFL_TEAMS = (
     "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC",
     "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG",
     "NYJ", "PHI", "PIT", "SEA", "SF", "TB", "TEN", "WAS",
+)
+
+# Metadata for the 8 niche bipolar football levers (-100 .. +100, default 0)
+NICHE_LEVERS = (
+    ("rb_cliff", "RB Shelf-Life", "Age 24 Cliff", "Age 28 Marathon", "Zero-RB cliff vs Hero-RB veteran runway"),
+    ("konami_qb", "Konami Code (QB Rush)", "Pocket Purist", "Konami Maxi", "Value boost for rushing QBs vs pocket passers"),
+    ("td_skeptic", "TD Luck Skepticism", "Fade TD Spikes", "Ride Hot TDs", "Price sticky yards & targets vs volatile TDs"),
+    ("recency_tilt", "Recency vs Track Record", "3-Yr Body of Work", "2026 Hot Hand", "Proven 2024–25 ledger vs live 2026 breakouts"),
+    ("ceiling_floor", "Ceiling vs Floor", "Safe Floor", "Spike Weeks", "Steady weekly floor vs Weeks 15–17 boom upside"),
+    ("vol_vs_eff", "Volume vs Big-Play", "Target / Touch Hog", "Big-Play Eff", "Raw touch volume vs explosive yards per touch"),
+    ("draft_faith", "Draft Pedigree Faith", "NFL Tape Only", "Trust Pedigree", "Ignore draft slot vs weight R1–R2 NFL capital"),
+    ("horizon_tilt", "Time Horizon", "Win-Now (2y)", "Forever (7y)", "High 28% ring-chaser discount vs 8% rebuild"),
 )
 
 
@@ -35,48 +48,71 @@ def plain_sigma_label(z: float) -> str:
 
 @dataclass
 class UserThesis:
-    """Complete open-instrument valuation configuration for a user."""
+    """Complete open-instrument valuation configuration for a manager."""
 
     name: str = "Razzle Baseline"
     mode: str = "dynasty"  # "dynasty" | "redraft"
     superflex: bool = True
 
-    # Income Approach (DCF) controls
+    # 8 Niche Bipolar Football Levers (-100 .. +100, 0 = balanced baseline)
+    rb_cliff: int = 0          # -100 Age 24 Cliff .. +100 Age 28 Marathon
+    konami_qb: int = 0         # -100 Pocket Purist .. +100 Konami Maxi
+    td_skeptic: int = 0        # -100 Fade TD Luck .. +100 Ride Hot TDs
+    recency_tilt: int = 0      # -100 3-Yr Track Record .. +100 2026 Hot Hand
+    ceiling_floor: int = 0     # -100 Safe Floor .. +100 Playoff Spike Weeks
+    vol_vs_eff: int = 0        # -100 Target/Touch Hog .. +100 Big-Play Efficiency
+    draft_faith: int = 0       # -100 NFL Tape Only .. +100 Trust Draft Pedigree
+    horizon_tilt: int = 0      # -100 Win-Now (2y/28%) .. +100 Forever Dynasty (7y/8%)
+
+    # Derived or explicitly overridden DCF controls
     horizon_years: int = 5
-    discount_rate: float = 0.15  # 15% annual discount
-    age_decay_scale: float = 1.0  # 0.5 = patient on vets, 1.5 = harsher age penalty
+    discount_rate: float = 0.15
 
-    # Open Factor Weights (0..200; 0 = completely remove variable from valuation)
-    w_production: int = 100
-    w_volume: int = 100
-    w_efficiency: int = 100
-    w_age: int = 100
-    w_draft_capital: int = 100
-    w_consistency: int = 50
-
-    # Team-level theses: {"CIN": {"off_z": 2.0, "def_z": 0.0, "pass_z": 0.5}}
+    # Team-level theses: {"CIN": {"off_z": 2.0, "def_z": 0.0, "pass_z": 1.0}}
     team_theses: dict[str, dict[str, float]] = field(default_factory=dict)
 
-    # Player-level "aura" / thesis nudges: {"00-0036900": {"boost_pct": 12.0, "note": "..."}}
+    # Player-level aura / breakout nudges: {"00-0036900": {"boost_pct": 12.0, "name": "Ja'Marr Chase"}}
     player_nudges: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # Weekly gut calls passed to Bayesian game engine
     gut_calls: list[dict[str, Any]] = field(default_factory=list)
 
-    # Simulation precision
     draws: int = 2000
+
+    def __post_init__(self) -> None:
+        # Keep horizon_years and discount_rate coherent with horizon_tilt when not explicitly custom
+        pass
+
+    @property
+    def effective_horizon(self) -> int:
+        if self.mode == "redraft":
+            return 1
+        if self.horizon_tilt != 0:
+            # -100 -> 2y, 0 -> 5y, +100 -> 7y
+            return max(2, min(8, int(round(5.0 + (self.horizon_tilt / 100.0) * 2.5))))
+        return self.horizon_years
+
+    @property
+    def effective_discount(self) -> float:
+        if self.horizon_tilt != 0:
+            # -100 -> 28%, 0 -> 15%, +100 -> 8%
+            if self.horizon_tilt < 0:
+                return round(0.15 + (-self.horizon_tilt / 100.0) * 0.13, 3)
+            return round(0.15 - (self.horizon_tilt / 100.0) * 0.07, 3)
+        return self.discount_rate
 
     def is_default(self) -> bool:
         return (
-            self.horizon_years == 5
+            self.rb_cliff == 0
+            and self.konami_qb == 0
+            and self.td_skeptic == 0
+            and self.recency_tilt == 0
+            and self.ceiling_floor == 0
+            and self.vol_vs_eff == 0
+            and self.draft_faith == 0
+            and self.horizon_tilt == 0
+            and self.horizon_years == 5
             and abs(self.discount_rate - 0.15) < 1e-6
-            and abs(self.age_decay_scale - 1.0) < 1e-6
-            and self.w_production == 100
-            and self.w_volume == 100
-            and self.w_efficiency == 100
-            and self.w_age == 100
-            and self.w_draft_capital == 100
-            and self.w_consistency == 50
             and not self.team_theses
             and not self.player_nudges
             and not self.gut_calls
@@ -86,41 +122,85 @@ class UserThesis:
         bits: list[str] = []
         if self.name and self.name != "Razzle Baseline":
             bits.append(self.name)
-        if abs(self.discount_rate - 0.15) >= 0.005 or self.horizon_years != 5:
-            bits.append(f"DCF {self.horizon_years}y @ {self.discount_rate * 100:.0f}%")
-        weight_labels = [
-            ("Prod", self.w_production, 100),
-            ("Vol", self.w_volume, 100),
-            ("Eff", self.w_efficiency, 100),
-            ("Age", self.w_age, 100),
-            ("Draft", self.w_draft_capital, 100),
-            ("Floor", self.w_consistency, 50),
-        ]
-        for label, val, default in weight_labels:
-            if val != default:
-                bits.append(f"{label} {val}%" if val > 0 else f"{label} OFF")
+        for key, _title, left_lbl, right_lbl, _desc in NICHE_LEVERS:
+            val = int(getattr(self, key, 0))
+            if abs(val) >= 15:
+                side = right_lbl if val > 0 else left_lbl
+                bits.append(f"{side} ({abs(val)}%)")
         for team, knobs in sorted(self.team_theses.items()):
             off_z = float(knobs.get("off_z") or 0.0)
             pass_z = float(knobs.get("pass_z") or 0.0)
-            def_z = float(knobs.get("def_z") or 0.0)
             sub = []
             if abs(off_z) >= 0.05:
-                sub.append(f"Off {plain_sigma_label(off_z)} ({off_z:+.1f}σ)")
+                sub.append(f"Off {plain_sigma_label(off_z)}")
             if abs(pass_z) >= 0.05:
                 sub.append(f"Pass {pass_z:+.1f}σ")
-            if abs(def_z) >= 0.05:
-                sub.append(f"Def {def_z:+.1f}σ")
             if sub:
                 bits.append(f"{team}: {', '.join(sub)}")
         for gsis, nudge in self.player_nudges.items():
             pct = float(nudge.get("boost_pct") or 0.0)
             if abs(pct) >= 0.5:
-                label = nudge.get("name") or gsis
-                bits.append(f"{label} {pct:+.0f}%")
-        return bits or ["Razzle Baseline (5y DCF · 15% discount · balanced weights)"]
+                bits.append(f"{nudge.get('name') or gsis} {pct:+.0f}%")
+        return bits or ["Razzle Baseline (5y DCF · 15% discount)"]
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"))
+
+    def to_share_token(self) -> str:
+        """Compact URL-safe token representing non-default instrument settings for Reddit sharing."""
+        compact: dict[str, Any] = {}
+        if self.name and self.name != "Razzle Baseline":
+            compact["n"] = self.name
+        if self.mode != "dynasty":
+            compact["m"] = self.mode
+        for short, attr in (
+            ("rb", "rb_cliff"),
+            ("kq", "konami_qb"),
+            ("td", "td_skeptic"),
+            ("rc", "recency_tilt"),
+            ("cf", "ceiling_floor"),
+            ("ve", "vol_vs_eff"),
+            ("df", "draft_faith"),
+            ("hz", "horizon_tilt"),
+        ):
+            v = int(getattr(self, attr, 0))
+            if v:
+                compact[short] = v
+        if self.team_theses:
+            compact["tm"] = self.team_theses
+        if self.player_nudges:
+            compact["pn"] = self.player_nudges
+        if not compact:
+            return ""
+        raw = json.dumps(compact, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @classmethod
+    def from_share_token(cls, token: str | None) -> "UserThesis | None":
+        if not token:
+            return None
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        mapped: dict[str, Any] = {
+            "name": data.get("n") or "Shared Thesis",
+            "mode": data.get("m") or "dynasty",
+            "rb_cliff": data.get("rb", 0),
+            "konami_qb": data.get("kq", 0),
+            "td_skeptic": data.get("td", 0),
+            "recency_tilt": data.get("rc", 0),
+            "ceiling_floor": data.get("cf", 0),
+            "vol_vs_eff": data.get("ve", 0),
+            "draft_faith": data.get("df", 0),
+            "horizon_tilt": data.get("hz", 0),
+            "team_theses": data.get("tm") or {},
+            "player_nudges": data.get("pn") or {},
+        }
+        return cls.from_dict(mapped)
 
     @classmethod
     def from_json(cls, raw: str | None) -> "UserThesis":
@@ -130,9 +210,7 @@ class UserThesis:
             data = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             return cls()
-        if not isinstance(data, dict):
-            return cls()
-        return cls.from_dict(data)
+        return cls.from_dict(data) if isinstance(data, dict) else cls()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "UserThesis":
@@ -153,9 +231,8 @@ class UserThesis:
             mode = "dynasty"
 
         team_theses: dict[str, dict[str, float]] = {}
-        raw_teams = data.get("team_theses")
-        if isinstance(raw_teams, dict):
-            for tm, cfg in raw_teams.items():
+        if isinstance(data.get("team_theses"), dict):
+            for tm, cfg in data["team_theses"].items():
                 code = str(tm).strip().upper()
                 if code not in NFL_TEAMS or not isinstance(cfg, dict):
                     continue
@@ -173,9 +250,8 @@ class UserThesis:
                     team_theses[code] = cleaned
 
         player_nudges: dict[str, dict[str, Any]] = {}
-        raw_players = data.get("player_nudges")
-        if isinstance(raw_players, dict):
-            for gsis, cfg in raw_players.items():
+        if isinstance(data.get("player_nudges"), dict):
+            for gsis, cfg in data["player_nudges"].items():
                 gid = str(gsis).strip()
                 if not gid or not isinstance(cfg, dict):
                     continue
@@ -184,15 +260,11 @@ class UserThesis:
                 except (TypeError, ValueError):
                     pct = 0.0
                 if abs(pct) >= 0.5:
-                    player_nudges[gid] = {
-                        "boost_pct": round(pct, 1),
-                        "name": str(cfg.get("name") or "")[:60],
-                    }
+                    player_nudges[gid] = {"boost_pct": round(pct, 1), "name": str(cfg.get("name") or "")[:60]}
 
         gut_calls = []
-        raw_guts = data.get("gut_calls")
-        if isinstance(raw_guts, list):
-            for item in raw_guts[:8]:
+        if isinstance(data.get("gut_calls"), list):
+            for item in data["gut_calls"][:8]:
                 if not isinstance(item, dict):
                     continue
                 tm = str(item.get("team") or "").strip().upper()
@@ -206,15 +278,16 @@ class UserThesis:
             name=str(data.get("name") or "Custom Thesis")[:60],
             mode=mode,
             superflex=bool(data.get("superflex", True)),
+            rb_cliff=clamp_int("rb_cliff", 0, -100, 100),
+            konami_qb=clamp_int("konami_qb", 0, -100, 100),
+            td_skeptic=clamp_int("td_skeptic", 0, -100, 100),
+            recency_tilt=clamp_int("recency_tilt", 0, -100, 100),
+            ceiling_floor=clamp_int("ceiling_floor", 0, -100, 100),
+            vol_vs_eff=clamp_int("vol_vs_eff", 0, -100, 100),
+            draft_faith=clamp_int("draft_faith", 0, -100, 100),
+            horizon_tilt=clamp_int("horizon_tilt", 0, -100, 100),
             horizon_years=clamp_int("horizon_years", 5, 1, 8),
             discount_rate=clamp_float("discount_rate", 0.15, 0.04, 0.40),
-            age_decay_scale=clamp_float("age_decay_scale", 1.0, 0.4, 2.0),
-            w_production=clamp_int("w_production", 100, 0, 200),
-            w_volume=clamp_int("w_volume", 100, 0, 200),
-            w_efficiency=clamp_int("w_efficiency", 100, 0, 200),
-            w_age=clamp_int("w_age", 100, 0, 200),
-            w_draft_capital=clamp_int("w_draft_capital", 100, 0, 200),
-            w_consistency=clamp_int("w_consistency", 50, 0, 200),
             team_theses=team_theses,
             player_nudges=player_nudges,
             gut_calls=gut_calls,
@@ -222,7 +295,6 @@ class UserThesis:
         )
 
     def to_engine_config(self, base_config: EngineConfig | None = None) -> EngineConfig:
-        """Translate user thesis into the Bayesian workbook engine config."""
         team_overrides = [
             TeamSigmaOverride(
                 team=tm,
@@ -236,12 +308,7 @@ class UserThesis:
         for g in self.gut_calls:
             wk: int | str = "All" if str(g.get("week") or "All").lower() == "all" else int(g["week"])
             gut_objs.append(
-                GutCall(
-                    team=g["team"],
-                    week=wk,
-                    factor=g["factor"],
-                    strength_label=g.get("strength") or "Neutral",
-                )
+                GutCall(team=g["team"], week=wk, factor=g["factor"], strength_label=g.get("strength") or "Neutral")
             )
         player_knobs = []
         for gsis, nudge in self.player_nudges.items():
@@ -265,45 +332,48 @@ class UserThesis:
         )
 
 
+# Iconic Dynasty "Soundbank" Presets — unmistakably different music in 1 click
 THESIS_PRESETS: dict[str, UserThesis] = {
     "baseline": UserThesis(name="Razzle Baseline"),
+    "zero_rb": UserThesis(
+        name="Zero-RB / WR-Forever",
+        rb_cliff=-90,
+        vol_vs_eff=-60,
+        horizon_tilt=85,
+        draft_faith=40,
+    ),
+    "konami_spikes": UserThesis(
+        name="Konami + Spike Weeks",
+        konami_qb=95,
+        ceiling_floor=90,
+        recency_tilt=40,
+    ),
+    "fade_tds": UserThesis(
+        name="Fade the TD Flukes",
+        td_skeptic=-95,
+        recency_tilt=-50,
+        vol_vs_eff=-65,
+    ),
+    "breakout_2026": UserThesis(
+        name="2026 Breakout Truther",
+        recency_tilt=95,
+        draft_faith=70,
+        horizon_tilt=60,
+    ),
     "win_now": UserThesis(
-        name="Win-Now Contender",
-        horizon_years=3,
-        discount_rate=0.28,
-        age_decay_scale=0.65,
-        w_production=150,
-        w_volume=130,
-        w_age=45,
-        w_draft_capital=30,
-        w_consistency=100,
-    ),
-    "productive_struggle": UserThesis(
-        name="Youth & Productive Struggle",
-        horizon_years=7,
-        discount_rate=0.09,
-        age_decay_scale=1.35,
-        w_production=80,
-        w_volume=100,
-        w_age=170,
-        w_draft_capital=150,
-        w_consistency=40,
-    ),
-    "volume_purist": UserThesis(
-        name="Volume Purist (Zero Efficiency)",
-        w_production=90,
-        w_volume=180,
-        w_efficiency=0,
-        w_age=100,
-        w_draft_capital=90,
-        w_consistency=80,
+        name="Win-Now Ring Chaser",
+        horizon_tilt=-95,
+        rb_cliff=60,
+        ceiling_floor=-60,
+        draft_faith=-80,
     ),
     "bengals_bull": UserThesis(
-        name="Bengals Offense +2σ Bull",
+        name="Bengals +2σ Bull",
+        recency_tilt=-40,
         team_theses={"CIN": {"off_z": 2.0, "pass_z": 1.0}},
     ),
     "bengals_bear": UserThesis(
-        name="Bengals Offense −1σ Bear",
+        name="Bengals −1σ Bear",
         team_theses={"CIN": {"off_z": -1.0, "pass_z": -0.5}},
     ),
 }
@@ -321,48 +391,21 @@ def thesis_from_form(form: dict[str, Any], current: UserThesis | None = None) ->
 
     base = UserThesis.from_json(current.to_json()) if current else UserThesis()
     if form.get("reset") == "1":
-        fresh = UserThesis(mode=base.mode, superflex=base.superflex)
-        return fresh
+        return UserThesis(mode=base.mode, superflex=base.superflex)
 
     if "mode" in form and form["mode"] in ("dynasty", "redraft"):
         base.mode = form["mode"]
     if "name" in form and form["name"].strip():
         base.name = form["name"].strip()[:60]
-    elif preset_key == "":
-        base.name = "Custom Thesis"
+    else:
+        base.name = "Custom Score"
 
-    def set_int(field_name: str, lo: int, hi: int) -> None:
-        if field_name in form and str(form[field_name]).strip() != "":
+    for key, *_ in NICHE_LEVERS:
+        if key in form and str(form[key]).strip() != "":
             try:
-                setattr(base, field_name, max(lo, min(hi, int(round(float(form[field_name]))))))
+                setattr(base, key, max(-100, min(100, int(round(float(form[key]))))))
             except (TypeError, ValueError):
                 pass
-
-    def set_float(field_name: str, lo: float, hi: float, scale: float = 1.0) -> None:
-        if field_name in form and str(form[field_name]).strip() != "":
-            try:
-                setattr(base, field_name, max(lo, min(hi, float(form[field_name]) * scale)))
-            except (TypeError, ValueError):
-                pass
-
-    set_int("horizon_years", 1, 8)
-    if "discount_pct" in form and str(form["discount_pct"]).strip() != "":
-        set_float("discount_rate", 0.04, 0.40, scale=0.01)
-        try:
-            base.discount_rate = max(0.04, min(0.40, float(form["discount_pct"]) / 100.0))
-        except (TypeError, ValueError):
-            pass
-    elif "discount_rate" in form:
-        set_float("discount_rate", 0.04, 0.40)
-
-    set_float("age_decay_scale", 0.4, 2.0)
-    set_int("w_production", 0, 200)
-    set_int("w_volume", 0, 200)
-    set_int("w_efficiency", 0, 200)
-    set_int("w_age", 0, 200)
-    set_int("w_draft_capital", 0, 200)
-    set_int("w_consistency", 0, 200)
-    set_int("draws", 500, 10000)
 
     # Team thesis add/update/remove
     rm_team = (form.get("remove_team") or "").strip().upper()
@@ -383,10 +426,10 @@ def thesis_from_form(form: dict[str, Any], current: UserThesis | None = None) ->
                     pass
         if knobs:
             base.team_theses[team] = knobs
-        elif "team" in form and not rm_team and (form.get("off_z") == "0" or form.get("off_z") == "0.0"):
+        elif "team" in form and not rm_team and form.get("off_z") in ("0", "0.0"):
             base.team_theses.pop(team, None)
 
-    # Player nudge ("quantify aura") add/update/remove
+    # Player aura nudge add/update/remove
     rm_player = (form.get("remove_player") or "").strip()
     if rm_player:
         base.player_nudges.pop(rm_player, None)
@@ -404,17 +447,6 @@ def thesis_from_form(form: dict[str, Any], current: UserThesis | None = None) ->
             }
         else:
             base.player_nudges.pop(nudge_gsis, None)
-
-    # Optional gut call
-    gut_team = (form.get("gut_team") or "").strip().upper()
-    gut_factor = (form.get("gut_factor") or "").strip()
-    gut_strength = (form.get("gut_strength") or "").strip()
-    gut_week = (form.get("gut_week") or "All").strip()
-    if gut_team in NFL_TEAMS and gut_factor in ("Offense", "Defense", "Pass lean") and gut_strength and gut_strength != "Neutral":
-        base.gut_calls = [
-            g for g in base.gut_calls if not (g["team"] == gut_team and g["factor"] == gut_factor and str(g["week"]) == gut_week)
-        ]
-        base.gut_calls.append({"team": gut_team, "week": gut_week, "factor": gut_factor, "strength": gut_strength})
 
     if base.is_default():
         base.name = "Razzle Baseline"

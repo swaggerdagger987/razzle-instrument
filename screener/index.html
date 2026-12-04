@@ -17,20 +17,15 @@
     <span class="logo-mark" aria-hidden="true">&#x1F42F;</span>
     <span class="logo-text">Razzle</span>
   </a>
-  <h1>Screener</h1>
   __SHELL_NAV__
-  <div class="switch" role="tablist" aria-label="League">
-    <button type="button" id="tab-nfl" role="tab" aria-selected="true">NFL</button>
-    <button type="button" id="tab-college" role="tab" aria-selected="false">College</button>
-  </div>
 </header>
 <div class="toolbar">
-  <label class="control">Season
-    <select id="season-select" aria-label="Season"></select>
-  </label>
-  <label class="control" id="week-control">Week
-    <select id="week-select" aria-label="Week"></select>
-  </label>
+  <div class="switch" role="tablist" aria-label="League">
+    <button type="button" id="tab-nfl" role="tab" aria-selected="true">NFL</button>
+    <button type="button" id="tab-college" role="tab" aria-selected="false">NCAA</button>
+  </div>
+  <select id="season-select" aria-label="Season"></select>
+  <select id="week-select" aria-label="Week"></select>
   <div class="chips" role="group" aria-label="Position">
     <button type="button" class="chip on" data-pos="ALL">All</button>
     <button type="button" class="chip" data-pos="QB">QB</button>
@@ -38,13 +33,18 @@
     <button type="button" class="chip" data-pos="WR">WR</button>
     <button type="button" class="chip" data-pos="TE">TE</button>
   </div>
-  <input id="search" type="search" placeholder="search players" aria-label="Search players" autocomplete="off">
+  <div class="view-tabs" id="view-tabs" role="group" aria-label="Columns">
+    <button type="button" class="vtab on" data-view="valuation">Valuation</button>
+    <button type="button" class="vtab" data-view="accounting">Accounting</button>
+    <button type="button" class="vtab" data-view="full">Full</button>
+  </div>
+  <input id="search" type="search" placeholder="Search players…" aria-label="Search players" autocomplete="off">
   <span id="count" class="count" aria-live="polite"></span>
 </div>
 <div id="thesis-banner" class="thesis-strip" hidden>
   <span id="thesis-text"></span>
-  <a href="/home#thesis-desk" class="thesis-link">Edit thesis &amp; weights →</a>
-  <a href="/lab" class="thesis-link">Open Comparison Lab →</a>
+  <button type="button" class="btn-export btn-xs" data-open-drawer>Tune 8 Levers ⚙</button>
+  <a href="/lab" class="thesis-link">Comparison Lab →</a>
 </div>
 <div class="table-wrap">
   <table>
@@ -54,8 +54,11 @@
   </table>
   <p id="empty" class="empty" hidden></p>
 </div>
-<footer class="screener-footer">The screener is forever free.</footer>
-<p class="watermark screener-watermark">razzle.lol — let's razzle dazzle em baby</p>
+<footer class="screener-footer">
+  <span>The screener is forever free.</span>
+  <span class="watermark screener-watermark">razzle.lol — let's razzle dazzle em baby</span>
+</footer>
+__MODEL_DRAWER__
 <script src="/design/razzle.js"></script>
 <script src="/screener/screener.js"></script>
 </body>

@@ -44,20 +44,33 @@ class SynthesisValuationTests(unittest.TestCase):
             self.assertGreater(b["intrinsicValue"] - r["intrinsicValue"], 1500)
             self.assertGreater(b["thesisPpg"], r["thesisPpg"])
 
-    def test_open_factor_weights_and_discount_rate_dance(self) -> None:
+    def test_niche_levers_create_different_music_and_share_token(self) -> None:
+        zero_rb = compute_valuations(THESIS_PRESETS["zero_rb"])
+        konami = compute_valuations(THESIS_PRESETS["konami_spikes"])
+        fade_td = compute_valuations(THESIS_PRESETS["fade_tds"])
         win_now = compute_valuations(THESIS_PRESETS["win_now"])
-        rebuild = compute_valuations(THESIS_PRESETS["productive_struggle"])
-        vol_zero_eff = compute_valuations(THESIS_PRESETS["volume_purist"])
 
-        # Discount rate + horizon visibly shift valuations
+        # Zero-RB lowers RBs sharply vs Win-Now
+        gibbs_z = self._by_name(zero_rb, "Jahmyr Gibbs")
         gibbs_w = self._by_name(win_now, "Jahmyr Gibbs")
-        gibbs_r = self._by_name(rebuild, "Jahmyr Gibbs")
-        self.assertNotEqual(gibbs_w["intrinsicValue"], gibbs_r["intrinsicValue"])
+        self.assertGreater(gibbs_w["intrinsicValue"], gibbs_z["intrinsicValue"] + 1500)
 
-        # Zeroing out efficiency changes rankings vs baseline
-        jsn_base = self._by_name(self.base, "Jaxon Smith-Njigba")
-        jsn_no_eff = self._by_name(vol_zero_eff, "Jaxon Smith-Njigba")
-        self.assertNotEqual(jsn_base["factorTilt"], jsn_no_eff["factorTilt"])
+        # Konami + Spike Weeks lifts Josh Allen to #1 / above baseline
+        allen_k = self._by_name(konami, "Josh Allen")
+        allen_b = self._by_name(self.base, "Josh Allen")
+        self.assertGreater(allen_k["intrinsicValue"], allen_b["intrinsicValue"] + 800)
+
+        # Fade TDs flips Bijan ahead of Gibbs
+        bijan_f = self._by_name(fade_td, "Bijan Robinson")
+        gibbs_f = self._by_name(fade_td, "Jahmyr Gibbs")
+        self.assertGreater(bijan_f["intrinsicValue"], gibbs_f["intrinsicValue"])
+
+        # Share token round-trip preserves exact instrument state
+        tok = THESIS_PRESETS["fade_tds"].to_share_token()
+        restored = UserThesis.from_share_token(tok)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.td_skeptic, -95)
+        self.assertEqual(restored.vol_vs_eff, -65)
 
     def test_player_aura_nudge_moves_single_player(self) -> None:
         chase = self._by_name(self.base, "Ja'Marr Chase")

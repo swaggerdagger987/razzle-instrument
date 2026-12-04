@@ -893,46 +893,59 @@ def ask_model(question, context):
     return text[:4000], True
 
 
-def shell_nav(user, active=None):
+def shell_nav(user, active=None, thesis=None):
     def item(href, label, key):
         cls = ' class="nav-on"' if active == key else ""
         return f'<a href="{href}"{cls}>{label}</a>'
 
-    theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme">Espresso</button>'
+    t_name = (thesis.name if thesis else "Razzle Baseline")
+    if len(t_name) > 22:
+        t_name = t_name[:20] + "…"
+    model_btn = f'<button type="button" class="nav-model-btn" data-open-drawer title="Open 8-Lever Valuation Instrument">⚙ {h(t_name)}</button>'
+    theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme">☾ Espresso</button>'
+
     if not user:
         return (
             '<nav class="rooms" aria-label="Rooms">'
+            '<div class="room-tabs">'
             + item("/screener/", "Screener", "screener")
             + item("/lab", "Lab", "lab")
             + item("/trade", "Trade", "trade")
-            + item("/", "Sign in", "signin")
+            + "</div>"
+            '<div class="nav-utils">'
+            + model_btn
             + theme_btn
-            + "</nav>"
+            + item("/", "Sign in", "signin")
+            + "</div></nav>"
         )
 
     return (
         '<nav class="rooms" aria-label="Rooms">'
+        '<div class="room-tabs">'
         + item("/home", "Home", "home")
         + item("/screener/", "Screener", "screener")
         + item("/lab", "Lab", "lab")
         + item("/trade", "Trade", "trade")
         + item("/war-room", "War Room", "war")
+        + "</div>"
+        '<div class="nav-utils">'
+        + model_btn
         + theme_btn
-        + '<form method="post" action="/logout"><button type="submit">Sign out</button></form>'
-        + "</nav>"
+        + '<form method="post" action="/logout" style="margin:0;"><button type="submit" class="nav-ghost">Sign out</button></form>'
+        + "</div></nav>"
     )
 
 
-def layout(title, body, *, user=None, war=False, active=None, tagline=None, page="", extra_head=""):
+def layout(title, body, *, user=None, war=False, active=None, tagline=None, page="", extra_head="", thesis=None, return_to="/home"):
+    from razzle.thesis import UserThesis
+    from razzle.views import render_model_drawer
+
+    th = thesis or UserThesis()
     logo_href = "/home" if user else "/"
     body_class = " ".join(part for part in (page, "war" if war else "") if part)
     tagline_html = f'<p class="page-kicker">{h(tagline)}</p>' if tagline else ""
     doc_title = f"{title} · Razzle" if title != "Razzle" else "Razzle"
-    if user:
-        room_heading = f'<p class="screen-label">{h(title)}</p>'
-    else:
-        room_heading = f"<h1>{h(title)}</h1>"
-    extra_css = extra_head
+    drawer_html = render_model_drawer(th, h, return_to=return_to)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -944,22 +957,22 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Luckiest+Guy&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/design/tokens.css">
 <link rel="stylesheet" href="/shell.css">
-{extra_css}
+{extra_head}
 </head>
 <body class="{h(body_class)}">
-<header>
+<header class="top-bar">
   <a class="logo" href="{logo_href}" aria-label="Razzle home">
     <span class="logo-mark" aria-hidden="true">&#x1F42F;</span>
     <span class="logo-text">Razzle</span>
   </a>
-  {room_heading}
-  {shell_nav(user, active)}
+  {shell_nav(user, active, th)}
 </header>
-{tagline_html}
 <main>
+{tagline_html}
 {body}
 <p class="watermark">razzle.lol — let's razzle dazzle em baby</p>
 </main>
+{drawer_html}
 <script src="/design/razzle.js"></script>
 </body>
 </html>
@@ -1210,8 +1223,8 @@ def roster_entries(pids, names):
 
 
 def page_home(user, link, choices, snapshot, error=None, engine_result=None, thesis_form=None, *, thesis=None, league_intel=None, val_universe=None):
-    from razzle.thesis import UserThesis
-    from razzle.views import render_portfolio_desk, render_thesis_desk
+    from razzle.thesis import THESIS_PRESETS, UserThesis
+    from razzle.views import render_portfolio_desk
 
     th = thesis or UserThesis()
     err = f'<p class="error">{h(error)}</p>' if error else ""
@@ -1257,18 +1270,26 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
         + "</div></details>"
     )
 
-    thesis_html = render_thesis_desk(th, h, return_to="/home")
     if league_intel:
-        desk_html = render_portfolio_desk(league_intel, h)
-        main_blocks = desk_html + thesis_html
+        main_blocks = render_portfolio_desk(league_intel, th, h)
     else:
-        # Show open valuation market board + thesis desk even before connecting a league
+        quick_presets = "".join(
+            f'<button type="submit" name="preset" value="{h(k)}" class="preset-chip{" on" if th.name == p.name else ""}">{h(p.name)}</button>'
+            for k, p in list(THESIS_PRESETS.items())[:6]
+        )
+        ribbon = (
+            '<form method="post" action="/engine/thesis" class="cockpit-ribbon card">'
+            '<input type="hidden" name="return_to" value="/home">'
+            '<span class="ribbon-label">Model:</span>'
+            f'<div class="ribbon-presets">{quick_presets}</div>'
+            '<button type="button" class="btn-export ribbon-tune" data-open-drawer>Tune 8 Levers ⚙</button></form>'
+        )
         board_html = ""
         if val_universe:
             top_under = sorted(
                 (v for v in (val_universe.get("players") or {}).values() if v.get("mispricingPct") is not None and (v.get("marketValue") or 0) >= 3000),
                 key=lambda x: -(x.get("mispricing") or 0),
-            )[:8]
+            )[:10]
             trows = "".join(
                 f'<tr><td><span class="pos {h(p["pos"])}">{h(p["pos"])}</span> '
                 f'<a href="/player?gsis={urllib.parse.quote(p["gsisId"])}"><strong>{h(p["name"])}</strong></a></td>'
@@ -1282,7 +1303,7 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
                 '<table class="standings"><thead><tr><th>Player</th><th>Team</th><th class="num">Your DCF</th>'
                 f'<th class="num">Market</th><th class="num">Edge</th></tr></thead><tbody>{trows}</tbody></table></section>'
             )
-        main_blocks = thesis_html + board_html
+        main_blocks = ribbon + board_html
 
     body = "\n".join([
         err,
@@ -1291,7 +1312,7 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
         setup,
         "</div>",
     ])
-    return layout("Home", body, user=user, active="home", page="page-home")
+    return layout("Home", body, user=user, active="home", page="page-home", thesis=th, return_to="/home")
 
 
 NFL_STAT_FIELDS = [
@@ -1787,6 +1808,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
         inner = "<p>Open a player from the screener or your roster.</p>"
 
     body = inner + '<p class="back-link"><a href="/screener/">← Screener</a></p>'
+    ret = "/player?" + urllib.parse.urlencode(query) if query else "/player"
     return layout(
         "Player",
         body,
@@ -1794,6 +1816,8 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
         active="player",
         page="page-player",
         extra_head='<link rel="stylesheet" href="/player.css">',
+        thesis=thesis,
+        return_to=ret,
     )
 
 
@@ -1917,12 +1941,16 @@ def page_war(user, preview, live_messages=None, banner=None):
     return layout("War Room", "\n".join(parts), user=user, war=True, active="war", page="page-war")
 
 
-def screener_html(user):
+def screener_html(user, thesis=None):
+    from razzle.thesis import UserThesis
+    from razzle.views import render_model_drawer
+
+    th = thesis or UserThesis()
     path = ROOT / "screener" / "index.html"
     template = path.read_text(encoding="utf-8")
-    nav = shell_nav(user, active="screener")
-    html_doc = template.replace("__SHELL_NAV__", nav)
-    return html_doc
+    nav = shell_nav(user, active="screener", thesis=th)
+    drawer = render_model_drawer(th, h, return_to="/screener/")
+    return template.replace("__SHELL_NAV__", nav).replace("__MODEL_DRAWER__", drawer)
 
 
 def cookies_of(handler):
@@ -1975,9 +2003,13 @@ def get_choices(user_id):
     return [dict(row) for row in rows]
 
 
-def load_user_thesis(user, handler=None):
+def load_user_thesis(user, handler=None, query=None):
     from razzle.thesis import UserThesis
 
+    if query and query.get("t"):
+        shared = UserThesis.from_share_token(query.get("t"))
+        if shared is not None:
+            return shared
     if user:
         with DB() as conn:
             row = conn.execute("SELECT thesis_json FROM user_theses WHERE user_id = ?", (user["id"],)).fetchone()
@@ -2013,13 +2045,13 @@ def thesis_cookie_header(thesis):
     return ("Set-Cookie", f"razzle_thesis={val}; SameSite=Lax; Path=/; Max-Age=2592000")
 
 
-def resolve_user_context(user, handler=None, *, need_intel=False):
+def resolve_user_context(user, handler=None, *, need_intel=False, query=None):
     """Return (thesis, link, snapshot, scoring, val_universe, league_intel, sidx)."""
     from razzle.portfolio import build_league_intelligence
     from razzle.scoring import compile_sleeper_scoring
     from razzle.valuation import compute_valuations
 
-    thesis = load_user_thesis(user, handler)
+    thesis = load_user_thesis(user, handler, query=query)
     link = get_link(user["id"]) if user else None
     snapshot = None
     scoring = None
@@ -2105,7 +2137,10 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_static(path)
             return
         if path in ("/screener", "/screener/", "/screener/index.html"):
-            self.send_html(200, screener_html(user))
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            th = load_user_thesis(user, self, query=params)
+            self.send_html(200, screener_html(user, thesis=th))
             return
         if path.startswith("/screener"):
             self.serve_static(path)
@@ -2123,7 +2158,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(200, self.home_html(user))
             return
         if path == "/api/valuations.json":
-            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False)
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False, query=params)
             compact = {
                 gid: {
                     "intrinsicValue": v["intrinsicValue"],
@@ -2154,8 +2191,9 @@ class Handler(BaseHTTPRequestHandler):
 
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False)
+            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False, query=params)
             body = render_lab_page(val_u, params, thesis.active_summary(), h)
+            ret = "/lab?" + urllib.parse.urlencode(params) if params else "/lab"
             self.send_html(
                 200,
                 layout(
@@ -2165,6 +2203,8 @@ class Handler(BaseHTTPRequestHandler):
                     active="lab",
                     page="page-lab",
                     extra_head='<link rel="stylesheet" href="/player.css">',
+                    thesis=thesis,
+                    return_to=ret,
                 ),
             )
             return
@@ -2175,17 +2215,7 @@ class Handler(BaseHTTPRequestHandler):
 
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, _snap, _sc, val_u, intel, sidx = resolve_user_context(user, self, need_intel=bool(user))
-            side_a = [params.get(k) for k in ("a1", "a2", "a3") if params.get(k)]
-            side_b = [params.get(k) for k in ("b1", "b2", "b3") if params.get(k)]
-            # Default illustrative comparison if user hasn't picked sides yet
-            if not side_a and not side_b:
-                chase = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Ja'Marr Chase"), "")
-                jsn = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Jaxon Smith-Njigba"), "")
-                if chase and jsn:
-                    side_a = [chase]
-                    side_b = [jsn]
-                    params["a1"], params["b1"] = chase, jsn
+            thesis, _link, _snap, _sc, val_u, intel, sidx = resolve_user_context(user, self, need_intel=bool(user), query=params)
             try:
                 ta_rid = int(params["team_a"]) if params.get("team_a") else None
                 tb_rid = int(params["team_b"]) if params.get("team_b") else None
@@ -2201,6 +2231,25 @@ class Handler(BaseHTTPRequestHandler):
                     if other:
                         tb_rid = int(other["roster_id"])
                         params["team_b"] = str(tb_rid)
+
+            side_a = [params.get(k) for k in ("a1", "a2", "a3") if params.get(k)]
+            side_b = [params.get(k) for k in ("b1", "b2", "b3") if params.get(k)]
+            if not side_a and not side_b:
+                if intel and intel.get("teams") and ta_rid and tb_rid:
+                    ta_obj = next((t for t in intel["teams"] if int(t["roster_id"]) == ta_rid), None)
+                    tb_obj = next((t for t in intel["teams"] if int(t["roster_id"]) == tb_rid), None)
+                    if ta_obj and ta_obj.get("assets"):
+                        side_a = [ta_obj["assets"][0]["gsisId"]]
+                        params["a1"] = side_a[0]
+                    if tb_obj and tb_obj.get("assets"):
+                        side_b = [tb_obj["assets"][0]["gsisId"]]
+                        params["b1"] = side_b[0]
+                if not side_a and not side_b:
+                    chase = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Ja'Marr Chase"), "")
+                    jsn = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Jaxon Smith-Njigba"), "")
+                    if chase and jsn:
+                        side_a, side_b = [chase], [jsn]
+                        params["a1"], params["b1"] = chase, jsn
             trade_eval = evaluate_trade_sandbox(
                 side_a_keys=side_a,
                 side_b_keys=side_b,
@@ -2212,6 +2261,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             notes = trade_desk_notes(trade_eval, intel)
             body = render_trade_sandbox_page(val_u, intel, trade_eval, notes, params, thesis.active_summary(), h)
+            ret = "/trade?" + urllib.parse.urlencode(params) if params else "/trade"
             self.send_html(
                 200,
                 layout(
@@ -2221,13 +2271,15 @@ class Handler(BaseHTTPRequestHandler):
                     active="trade",
                     page="page-trade",
                     extra_head='<link rel="stylesheet" href="/player.css">',
+                    thesis=thesis,
+                    return_to=ret,
                 ),
             )
             return
         if path == "/player":
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=bool(user))
+            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=bool(user), query=params)
             self.send_html(
                 200,
                 page_player(
@@ -2289,6 +2341,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/war-room":
             self.post_war(user, form)
+            return
+        if path == "/war-room/clear":
+            with DB() as conn:
+                conn.execute("DELETE FROM war_messages WHERE user_id = ?", (user["id"],))
+            self.redirect("/war-room")
             return
         self.send_html(404, layout("Missing", "<p>That page is not here.</p>", user=user))
 
@@ -2518,7 +2575,7 @@ class Handler(BaseHTTPRequestHandler):
         history = self.war_messages(user["id"])
         league_name = (link.get("league_name") or "") if link else ""
         body = render_live_war_room(briefing, history, h, banner=banner, league_name=league_name)
-        return layout("War Room", body, user=user, war=True, active="war", page="page-war")
+        return layout("War Room", body, user=user, war=True, active="war", page="page-war", thesis=thesis, return_to="/war-room")
 
     def post_war(self, user, form):
         from razzle.staff import answer_war_room
@@ -2528,6 +2585,14 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/war-room")
             return
         question = question[:2000]
+        with DB() as conn:
+            last_q = conn.execute(
+                "SELECT body FROM war_messages WHERE user_id = ? AND role = 'you' ORDER BY id DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+        if last_q and last_q["body"] == question:
+            self.redirect("/war-room")
+            return
         thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=True)
         replies = answer_war_room(
             question,
