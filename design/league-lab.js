@@ -233,34 +233,62 @@
 
     const starterDiffs = ((team.addedStarters && team.addedStarters.length) || (team.droppedStarters && team.droppedStarters.length))
       ? '<div class="ll-starter-diff">' +
-        (team.addedStarters.length ? '<span class="edge-up"><strong>+Star:</strong> ' + esc(team.addedStarters.join(" · ")) + "</span> " : "") +
-        (team.droppedStarters.length ? '<span class="edge-down"><strong>−Out:</strong> ' + esc(team.droppedStarters.join(" · ")) + "</span>" : "") +
+        (team.addedStarters.length ? '<span class="edge-up"><strong>+Starter In:</strong> ' + esc(team.addedStarters.join(" · ")) + "</span> " : "") +
+        (team.droppedStarters.length ? '<span class="edge-down"><strong>−Starter Out:</strong> ' + esc(team.droppedStarters.join(" · ")) + "</span>" : "") +
         "</div>"
-      : "";
+      : '<p class="meta-sm" style="margin:4px 0 0;">No starter slot changes staged yet for this roster.</p>';
 
     const sumPpg = (team.optStarters || []).reduce(function (acc, s) { return acc + Number(s.ppg || 0); }, 0);
+    const starterListHtml = (team.optStarters || [])
+      .map(function (s) {
+        return esc(s.slot || s.pos) + " " + esc(s.name) + " (" + Number(s.ppg || 0).toFixed(1) + ")";
+      })
+      .join(" · ");
+
+    const tipBtn = function (key, lbl) {
+      return '<button type="button" class="gl-tip-btn" data-glossary="' + key + '" aria-label="Explain ' + esc(lbl) + '">?</button>';
+    };
+
+    const mathDisclosure =
+      '<details class="math-disclosure" style="margin:10px 0;">' +
+      '<summary>Show the Math · Starters &amp; Roster Value <span class="math-summary-meta">' +
+      sumPpg.toFixed(1) + " PPG · " + fmtI(team.afterIntrinsic) + " Eq</span></summary>" +
+      '<div class="math-body">' +
+      '<div class="math-step">' +
+      '<div class="math-step-head"><span class="math-step-num">01</span><span class="math-step-title">Starter In / Out Diff</span><span class="math-step-out">' +
+      (team.touched ? "Δ " + (team.deltaMu >= 0 ? "+" : "") + Number(team.deltaMu || 0).toFixed(1) + " PPG" : "Baseline") +
+      "</span></div>" + starterDiffs + "</div>" +
+      '<div class="math-step">' +
+      '<div class="math-step-head"><span class="math-step-num">02</span><span class="math-step-title">Optimal Lineup Sum</span><span class="math-step-out">' +
+      sumPpg.toFixed(2) + " ± " + Number(team.afterSd).toFixed(2) + " PPG</span></div>" +
+      '<div class="math-formula-bar">Σ Active PPG = ' + sumPpg.toFixed(2) + " · √(Σ σ²) = ±" + Number(team.afterSd).toFixed(2) + "</div>" +
+      '<p class="meta-sm" style="margin:6px 0 0;">' + starterListHtml + "</p></div>" +
+      '<div class="math-step">' +
+      '<div class="math-step-head"><span class="math-step-num">03</span><span class="math-step-title">Roster Equity Reconciliation</span><span class="math-step-out">' +
+      fmtI(team.afterIntrinsic) + "</span></div>" +
+      '<div class="math-formula-bar">Players (' + fmtI(team.playerIntrinsic) + ") + Picks (" + fmtI(team.picksValue) + ") = " + fmtI(team.afterIntrinsic) + "</div>" +
+      "</div></div></details>";
 
     panel.innerHTML =
       '<div class="ll-panel-head">' +
       '<div><span class="ll-badge ' + side.toLowerCase() + '">' + side + "</span> " +
       '<select class="ll-team-select" data-ll-panel-select="' + side + '">' + teamOpts + "</select></div>" +
-      '<span class="arch-tag">' + esc(team.record) + " · " + esc(team.archetype) + " · P" + team.pressure + "</span>" +
+      '<span class="arch-tag">' + esc(team.record) + " · " + esc(team.archetype) + " · P" + team.pressure + " " + tipBtn("trade_pressure", "Trade Pressure") + "</span>" +
       "</div>" +
       '<div class="ll-kpi-grid">' +
-      '<div class="kpi-mini"><span class="label">Title %</span><span class="value">' + Number(team.afterTitle).toFixed(1) + "%" + fmtDelta(team.deltaTitle, 1, "") + "</span></div>" +
-      '<div class="kpi-mini"><span class="label">Playoff %</span><span class="value">' + Number(team.afterPlayoff).toFixed(1) + "%" + fmtDelta(team.deltaPlayoff, 1, "") + "</span></div>" +
-      '<div class="kpi-mini"><span class="label">Lineup Mu</span><span class="value">' + Number(team.afterMu).toFixed(1) + fmtDelta(team.deltaMu, 1, "") + "</span></div>" +
-      '<div class="kpi-mini"><span class="label">Intrinsic Eq</span><span class="value">' + fmtI(team.afterIntrinsic) + fmtDelta(team.deltaIntrinsic, 0, "") + "</span></div>" +
+      '<div class="kpi-mini"><span class="label">Title % ' + tipBtn("monte_carlo", "Title Odds") + '</span><span class="value">' + Number(team.afterTitle).toFixed(1) + "%" + fmtDelta(team.deltaTitle, 1, "") + "</span></div>" +
+      '<div class="kpi-mini"><span class="label">Playoff % ' + tipBtn("playoff_reseed", "Playoff Odds") + '</span><span class="value">' + Number(team.afterPlayoff).toFixed(1) + "%" + fmtDelta(team.deltaPlayoff, 1, "") + "</span></div>" +
+      '<div class="kpi-mini"><span class="label">Lineup Proj ' + tipBtn("optimal_lineup", "Optimal Lineup") + '</span><span class="value">' + Number(team.afterMu).toFixed(1) + fmtDelta(team.deltaMu, 1, "") + "</span></div>" +
+      '<div class="kpi-mini"><span class="label">Roster Value ' + tipBtn("equity_scale", "Roster Value") + '</span><span class="value">' + fmtI(team.afterIntrinsic) + fmtDelta(team.deltaIntrinsic, 0, "") + "</span></div>" +
       "</div>" +
-      '<div class="ll-math-line">Optimal Starters Math: <strong>Σ Active PPG = ' + sumPpg.toFixed(2) + " ± " + Number(team.afterSd).toFixed(2) + "</strong> · Players " + fmtI(team.playerIntrinsic) + " + Picks " + fmtI(team.picksValue) + " = <strong>" + fmtI(team.afterIntrinsic) + "</strong></div>" +
-      starterDiffs +
+      mathDisclosure +
       '<div class="ll-add-bar">' +
       '<input type="search" class="side-search ll-roster-filter" data-ll-filter="' + side + '" value="' + esc(model[filterKey]) + '" placeholder="Filter roster…">' +
       '<div class="rz-picker ll-fa-picker" data-player-picker data-picker-mode="callback" data-ll-add-side="' + side + '">' +
       '<input type="search" class="rz-picker-input" autocomplete="off" placeholder="+ Add any NFL / Free Agent player…">' +
       "</div>" +
       "</div>" +
-      '<div class="standings-wrap"><table class="standings compact">' +
+      '<div class="standings-wrap"><table class="standings compact ledger-clean">' +
       '<thead><tr><th>Role</th><th>Player</th><th class="num">PPG</th><th class="num">DCF</th><th class="num">Mkt</th><th class="num">Move</th></tr></thead>' +
       "<tbody>" + (assetRows || '<tr><td colspan="6">No matching players on this roster.</td></tr>') + "</tbody>" +
       "</table></div>" +

@@ -26,7 +26,9 @@
   function syncThemeBtn() {
     const isDark = root.getAttribute("data-theme") === "dark";
     document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
-      btn.textContent = isDark ? "☀ Sand" : "☾ Espresso";
+      btn.textContent = isDark ? "☀" : "☾";
+      btn.title = isDark ? "Switch to Anthropic Sand theme" : "Switch to Espresso dark theme";
+      btn.setAttribute("aria-pressed", isDark ? "true" : "false");
     });
   }
 
@@ -715,12 +717,389 @@
     render();
   }
 
+  /* ── Inline ? Glossary Popover (/api/glossary.json) ─────────────────────── */
+  let _glossaryPromise = null;
+  let _glossaryMap = null;
+  let _glossaryCats = {};
+  let _activePopover = null;
+  let _activeTrigger = null;
+
+  function loadGlossary() {
+    if (_glossaryMap) return Promise.resolve(_glossaryMap);
+    if (!_glossaryPromise) {
+      _glossaryPromise = fetch("/api/glossary.json")
+        .then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          const map = {};
+          const cats = {};
+          if (Array.isArray(d && d.categories)) {
+            d.categories.forEach(function (c) {
+              if (typeof c === "string") cats[c] = c;
+              else if (c && (c.key || c.id)) cats[c.key || c.id] = c.label || c.title || c.name || (c.key || c.id);
+            });
+          } else if (d && d.categories && typeof d.categories === "object") {
+            Object.keys(d.categories).forEach(function (k) {
+              const v = d.categories[k];
+              cats[k] = typeof v === "string" ? v : (v.label || v.title || k);
+            });
+          }
+          _glossaryCats = cats;
+          const terms = (d && d.terms) || {};
+          if (Array.isArray(terms)) {
+            terms.forEach(function (t) {
+              if (t && t.key) map[t.key] = t;
+            });
+          } else {
+            Object.keys(terms).forEach(function (k) {
+              const t = terms[k];
+              if (t) map[t.key || k] = t;
+            });
+          }
+          _glossaryMap = map;
+          return map;
+        })
+        .catch(function () {
+          _glossaryPromise = null;
+          return {};
+        });
+    }
+    return _glossaryPromise;
+  }
+
+  function closeGlossaryPopover() {
+    if (_activePopover) {
+      _activePopover.remove();
+      _activePopover = null;
+    }
+    if (_activeTrigger) {
+      _activeTrigger.setAttribute("aria-expanded", "false");
+      _activeTrigger = null;
+    }
+  }
+
+  function positionPopover(pop, trigger) {
+    const r = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const popW = Math.min(340, vw - 24);
+    pop.style.width = popW + "px";
+    pop.style.visibility = "hidden";
+    pop.style.left = "12px";
+    pop.style.top = "12px";
+    const pr = pop.getBoundingClientRect();
+    const popH = pr.height || 260;
+
+    let left = r.left + r.width / 2 - popW / 2;
+    left = Math.max(12, Math.min(vw - popW - 12, left));
+
+    let top = r.bottom + 8;
+    if (top + popH > vh - 12 && r.top - popH - 8 > 12) {
+      top = r.top - popH - 8;
+    } else if (top + popH > vh - 12) {
+      top = Math.max(12, vh - popH - 12);
+    }
+
+    pop.style.left = Math.round(left + window.scrollX) + "px";
+    pop.style.top = Math.round(top + window.scrollY) + "px";
+    pop.style.visibility = "visible";
+  }
+
+  function openGlossaryPopover(trigger, key) {
+    if (_activeTrigger === trigger && _activePopover) {
+      closeGlossaryPopover();
+      return;
+    }
+    closeGlossaryPopover();
+
+    const pop = document.createElement("div");
+    pop.className = "gl-popover";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-modal", "false");
+    pop.innerHTML =
+      '<div class="gl-pop-head"><div><span class="gl-pop-cat">Glossary</span>' +
+      '<h4 class="gl-pop-title">checking the tape…</h4></div>' +
+      '<button type="button" class="gl-pop-close" aria-label="Close">×</button></div>';
+    document.body.appendChild(pop);
+    _activePopover = pop;
+    _activeTrigger = trigger;
+    trigger.setAttribute("aria-expanded", "true");
+    positionPopover(pop, trigger);
+
+    loadGlossary().then(function (map) {
+      if (_activePopover !== pop) return;
+      const t = map[key];
+      if (!t) {
+        pop.innerHTML =
+          '<div class="gl-pop-head"><div><span class="gl-pop-cat">Glossary</span>' +
+          '<h4 class="gl-pop-title">' + esc(key) + "</h4></div>" +
+          '<button type="button" class="gl-pop-close" aria-label="Close">×</button></div>' +
+          '<div class="gl-pop-sec"><p class="gl-pop-text">See the full Glossary for metric formulas and examples.</p></div>' +
+          '<div class="gl-pop-foot"><a class="gl-pop-link" href="/glossary">Open Glossary →</a></div>';
+        positionPopover(pop, trigger);
+        return;
+      }
+      const catLabel = _glossaryCats[t.category] || t.category || "Metric";
+      pop.innerHTML =
+        '<div class="gl-pop-head"><div><span class="gl-pop-cat">' + esc(catLabel) + "</span>" +
+        '<h4 class="gl-pop-title">' + esc(t.title || key) + "</h4></div>" +
+        '<button type="button" class="gl-pop-close" aria-label="Close">×</button></div>' +
+        '<div class="gl-pop-sec"><span class="gl-pop-lbl">What it means</span><p class="gl-pop-text">' + esc(t.plain || "") + "</p></div>" +
+        (t.why ? '<div class="gl-pop-sec"><span class="gl-pop-lbl">Why it matters</span><p class="gl-pop-text">' + esc(t.why) + "</p></div>" : "") +
+        (t.changes ? '<div class="gl-pop-sec"><span class="gl-pop-lbl">What changes it</span><p class="gl-pop-text">' + esc(t.changes) + "</p></div>" : "") +
+        '<div class="gl-pop-foot"><a class="gl-pop-link" href="/glossary#' + encodeURIComponent(key) + '">Full formula in Glossary →</a></div>';
+      positionPopover(pop, trigger);
+    });
+  }
+
+  /* ── /glossary Instant Client-Side Search & Category Chips ─────────────── */
+  function initGlossaryPage() {
+    const page = document.querySelector(".gl-page");
+    if (!page) return;
+    const searchInput = page.querySelector("[data-gl-search], .gl-search-input, input.gl-search-bar");
+    const chips = Array.from(page.querySelectorAll(".gl-cat-chip"));
+    const cards = Array.from(page.querySelectorAll(".gl-card"));
+    const countEl = page.querySelector("[data-gl-count]");
+    const emptyEl = page.querySelector("[data-gl-empty]");
+    let activeCat = "all";
+
+    function applyFilter() {
+      const q = normQuery(searchInput ? searchInput.value : "");
+      let shown = 0;
+      cards.forEach(function (card) {
+        const cat = (
+          card.getAttribute("data-gl-category") ||
+          card.getAttribute("data-category") ||
+          card.getAttribute("data-cat") ||
+          ""
+        ).toLowerCase();
+        const catOk = activeCat === "all" || cat === activeCat;
+        const hay = card.getAttribute("data-gl-searchtext") || card.textContent || "";
+        const textOk = !q || normQuery(hay).includes(q);
+        const vis = catOk && textOk;
+        card.hidden = !vis;
+        card.style.display = vis ? "" : "none";
+        if (vis) shown++;
+      });
+      if (countEl) {
+        countEl.textContent = shown === cards.length
+          ? cards.length + " concepts"
+          : "Showing " + shown + " of " + cards.length + " concepts";
+      }
+      if (emptyEl) emptyEl.hidden = shown > 0;
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener("input", applyFilter);
+    }
+    chips.forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        activeCat = (
+          chip.getAttribute("data-gl-cat") ||
+          chip.getAttribute("data-category") ||
+          chip.getAttribute("data-cat") ||
+          "all"
+        ).toLowerCase();
+        chips.forEach(function (c) {
+          c.classList.toggle("on", c === chip);
+          c.setAttribute("aria-pressed", c === chip ? "true" : "false");
+        });
+        applyFilter();
+      });
+    });
+
+    // If navigated with /glossary#term_key, auto-open its formula disclosure
+    if (window.location.hash && window.location.hash.length > 1) {
+      const targetId = decodeURIComponent(window.location.hash.slice(1));
+      const targetCard = document.getElementById(targetId);
+      if (targetCard) {
+        const det = targetCard.querySelector("details");
+        if (det) det.open = true;
+      }
+    }
+    applyFilter();
+  }
+
+  /* ── /player Live Buildable DCF Valuation Calculator ─────────────────────── */
+  function initPlayerMathBuilder() {
+    const jsonEl = document.getElementById("rz-player-math-data");
+    const rootEl = document.getElementById("rz-dcf-builder");
+    if (!jsonEl || !rootEl) return;
+
+    let mb;
+    try {
+      mb = JSON.parse(jsonEl.textContent || "{}");
+    } catch (_) {
+      return;
+    }
+    const dcf = mb.dcfModel || {};
+    const ppgSteps = mb.ppgSteps || {};
+    const baseFlows = Array.isArray(mb.cashFlows) ? mb.cashFlows : [];
+    if (!baseFlows.length) return;
+
+    const sPpg = document.getElementById("mb-ppg");
+    const sRep = document.getElementById("mb-rep");
+    const sDisc = document.getElementById("mb-disc");
+    const sRos = document.getElementById("mb-ros");
+    const sHor = document.getElementById("mb-horizon");
+    const resetBtn = document.getElementById("mb-reset");
+    const tbody = document.getElementById("rz-dcf-calc-tbody");
+    const builtValEl = document.getElementById("mb-built-val");
+    const deltaEl = document.getElementById("mb-built-delta");
+    const pvTotalEl = document.getElementById("mb-pv-total");
+    const formulaLiveEl = document.getElementById("mb-formula-live");
+
+    const vPpg = document.getElementById("mb-val-ppg");
+    const vRep = document.getElementById("mb-val-rep");
+    const vDisc = document.getElementById("mb-val-disc");
+    const vRos = document.getElementById("mb-val-ros");
+    const vHor = document.getElementById("mb-val-horizon");
+
+    if (!sPpg || !sRep || !sDisc || !sRos || !sHor || !tbody) return;
+
+    const baseFinalPpg = Number(ppgSteps.finalPpg != null ? ppgSteps.finalPpg : (baseFlows[0] ? baseFlows[0].projPpg : 15));
+    const baseRep = Number(dcf.replacementPpg != null ? dcf.replacementPpg : 10);
+    const baseDiscRate = Number(dcf.discountRate != null ? dcf.discountRate : 0.15);
+    const baseRosGames = Number(dcf.rosExpectedGames != null ? dcf.rosExpectedGames : 4.0);
+    const baseRosAvail = Number(dcf.rosAvailRatio != null ? dcf.rosAvailRatio : (baseRosGames / Math.max(1.0, Number(dcf.rosGamesTotal != null ? dcf.rosGamesTotal : 4.0))));
+    const baseHorizon = Math.max(1, Math.round(Number(dcf.horizonYears != null ? dcf.horizonYears : baseFlows.length)));
+    const durabilityGames = Number(dcf.durabilityGames != null ? dcf.durabilityGames : 15.0);
+    const posScale = Number(dcf.posScale != null ? dcf.posScale : 1.0);
+    const factorTilt = Number(dcf.factorTilt != null ? dcf.factorTilt : 1.0);
+    const optionVal = Number(dcf.optionVal != null ? dcf.optionVal : 0.0);
+    const baselineIntrinsic = Number(dcf.finalIntrinsic != null ? dcf.finalIntrinsic : 0);
+
+    const initPpgVal = sPpg.value;
+    const initRepVal = sRep.value;
+    const initDiscVal = sDisc.value;
+    const initRosVal = sRos.value;
+    const initHorVal = sHor.value;
+
+    const yearCurve = Array.isArray(dcf.yearCurve) ? dcf.yearCurve : [];
+    const rosGamesTotal = Math.max(1.0, Number(dcf.rosGamesTotal != null ? dcf.rosGamesTotal : 4.0));
+
+    // Use exact 8-year curve from valuation.py when present (already includes seasonMult)
+    const yearMults = yearCurve.length
+      ? yearCurve.map(function (yc) {
+          return (
+            Number(yc.ageMult != null ? yc.ageMult : 1.0) *
+            Number(yc.devMult != null ? yc.devMult : 1.0) *
+            Number(yc.seasonMult != null ? yc.seasonMult : 1.0)
+          );
+        })
+      : baseFlows.map(function (cf) {
+          return baseFinalPpg > 0.1 && cf.projPpg != null ? Number(cf.projPpg) / baseFinalPpg : 1.0;
+        });
+
+    function multForYear(yrIdx) {
+      if (yrIdx < yearMults.length) return yearMults[yrIdx];
+      const last = yearMults[yearMults.length - 1] || 0.7;
+      const prev = yearMults.length >= 2 ? yearMults[yearMults.length - 2] : last;
+      const stepRatio = prev > 0.05 ? Math.max(0.72, Math.min(0.98, last / prev)) : 0.88;
+      return Math.max(0.25, last * Math.pow(stepRatio, yrIdx - yearMults.length + 1));
+    }
+
+    function recalc() {
+      const userPpg = sPpg.value === initPpgVal ? baseFinalPpg : Number(sPpg.value);
+      const userRep = sRep.value === initRepVal ? baseRep : Number(sRep.value);
+      const userDisc = sDisc.value === initDiscVal ? baseDiscRate : Number(sDisc.value) / 100.0;
+      const userDiscPct = userDisc * 100.0;
+      const userRos = sRos.value === initRosVal ? baseRosGames : Number(sRos.value);
+      const userHor = Math.max(1, Math.round(Number(sHor.value)));
+      const effDyn = userHor > 1;
+      const availRatio = sRos.value === initRosVal
+        ? baseRosAvail
+        : Math.max(0, Math.min(1, userRos / rosGamesTotal));
+
+      if (vPpg) vPpg.textContent = userPpg.toFixed(1) + " PPG";
+      if (vRep) vRep.textContent = userRep.toFixed(1) + " PPG";
+      if (vDisc) vDisc.textContent = userDiscPct.toFixed(0) + "%";
+      if (vRos) vRos.textContent = userRos.toFixed(1) + " / " + Math.round(rosGamesTotal);
+      if (vHor) vHor.textContent = userHor + (userHor === 1 ? " yr (ROS)" : " yrs");
+
+      const age0 = baseFlows[0] ? Number(baseFlows[0].age || 25) : 25;
+      let pvSum = 0;
+      const rowsHtml = [];
+      for (let yr = 0; yr < userHor; yr++) {
+        const ageT = age0 + yr;
+        const projPpgT = userPpg * multForYear(yr);
+        const yrGames = yr === 0 ? (effDyn ? durabilityGames * 0.35 * availRatio : 4.0 * availRatio) : durabilityGames;
+        const rawPar = projPpgT - userRep;
+        const parPg = rawPar > 0 ? rawPar : Math.max(0, (projPpgT - userRep * 0.72) * 0.25);
+        const annPar = parPg * yrGames;
+        const df = 1.0 / Math.pow(1.0 + userDisc, yr);
+        const pvT = annPar * df;
+        pvSum += pvT;
+        const label = yr === 0 ? "2026 ROS" : String(2026 + yr);
+        rowsHtml.push(
+          "<tr>" +
+          "<td>" + esc(label) + "</td>" +
+          '<td class="num">' + ageT.toFixed(1) + "</td>" +
+          '<td class="num">' + yrGames.toFixed(1) + "</td>" +
+          '<td class="num">' + projPpgT.toFixed(1) + "</td>" +
+          '<td class="num">' + parPg.toFixed(1) + "</td>" +
+          '<td class="num">' + annPar.toFixed(1) + "</td>" +
+          '<td class="num">' + df.toFixed(3) + "</td>" +
+          '<td class="num"><strong>' + pvT.toFixed(1) + "</strong></td>" +
+          "</tr>"
+        );
+      }
+
+      const normAnchor = effDyn ? (470.0 * Math.pow(userHor / 5.0, 0.72)) : 46.0;
+      const useOpt = effDyn ? optionVal : 0.0;
+      const allowZero = !effDyn && availRatio <= 0.001;
+      let builtVal;
+      if (allowZero && pvSum <= 1e-6) {
+        builtVal = 0;
+      } else {
+        let raw = Math.pow(Math.max(0, pvSum) / Math.max(15.0, normAnchor), 0.88) * 8600.0 * posScale * factorTilt + useOpt;
+        if (raw > 9500.0) {
+          raw = 9500.0 + 2200.0 * (1.0 - Math.exp(-(raw - 9500.0) / 3500.0));
+        }
+        builtVal = Math.round(Math.max(allowZero ? 0 : 100, raw));
+      }
+
+      tbody.innerHTML = rowsHtml.join("");
+      if (pvTotalEl) pvTotalEl.textContent = pvSum.toFixed(1);
+      if (builtValEl) builtValEl.textContent = fmtI(builtVal);
+      if (deltaEl) {
+        const diff = builtVal - baselineIntrinsic;
+        deltaEl.className = "edge-pill " + (diff > 1 ? "edge-pos" : (diff < -1 ? "edge-neg" : "edge-fair"));
+        deltaEl.textContent = Math.abs(diff) <= 1 ? "Matches Baseline" : (fmtSigned(diff, 0) + " vs Baseline");
+      }
+      if (formulaLiveEl) {
+        formulaLiveEl.textContent =
+          "((PV " + pvSum.toFixed(1) + " / Anchor " + normAnchor.toFixed(1) + ")^0.88 × 8,600 × " +
+          posScale.toFixed(2) + " pos × " + factorTilt.toFixed(2) + " tilt) + " + Math.round(useOpt) + " opt = " + fmtI(builtVal);
+      }
+    }
+
+    [sPpg, sRep, sDisc, sRos, sHor].forEach(function (inp) {
+      inp.addEventListener("input", recalc);
+    });
+    if (resetBtn) {
+      resetBtn.addEventListener("click", function () {
+        sPpg.value = initPpgVal;
+        sRep.value = initRepVal;
+        sDisc.value = initDiscVal;
+        sRos.value = initRosVal;
+        sHor.value = initHorVal;
+        recalc();
+      });
+    }
+    recalc();
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     syncThemeBtn();
     const thread = document.querySelector(".war-thread");
     if (thread) thread.scrollTop = thread.scrollHeight;
     window.initPlayerPickers(document);
     initCockpitCompare();
+    initGlossaryPage();
+    initPlayerMathBuilder();
   });
 
   function setDrawerOpen(open) {
@@ -734,7 +1113,10 @@
   }
 
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") setDrawerOpen(false);
+    if (ev.key === "Escape") {
+      setDrawerOpen(false);
+      closeGlossaryPopover();
+    }
     if (ev.key === "/" && !/INPUT|TEXTAREA|SELECT/.test((ev.target && ev.target.tagName) || "")) {
       const navSearch = document.querySelector(".nav-search-input");
       if (navSearch) {
@@ -745,6 +1127,26 @@
   });
 
   document.addEventListener("click", function (ev) {
+    const glClose = ev.target.closest(".gl-pop-close");
+    if (glClose) {
+      ev.preventDefault();
+      closeGlossaryPopover();
+      return;
+    }
+
+    const glBtn = ev.target.closest("[data-glossary]");
+    if (glBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const key = glBtn.getAttribute("data-glossary");
+      if (key) openGlossaryPopover(glBtn, key);
+      return;
+    }
+
+    if (_activePopover && !_activePopover.contains(ev.target)) {
+      closeGlossaryPopover();
+    }
+
     const toggle = ev.target.closest("[data-theme-toggle]");
     if (toggle) {
       const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";

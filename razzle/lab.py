@@ -27,6 +27,15 @@ SCATTER_METRICS = {
 }
 
 
+def _tip(key: str, label: str = "") -> str:
+    try:
+        from razzle.glossary import glossary_tip
+        return glossary_tip(key, label)
+    except Exception:
+        btn = f'<button type="button" class="gl-tip-btn" data-glossary="{key}" aria-label="Explain {label or key}">?</button>'
+        return f'<span class="gl-tip-wrap">{label} {btn}</span>' if label else btn
+
+
 def _find_player(val_universe: dict[str, Any], gsis_or_name: str, fallback_names: tuple[str, ...]) -> dict[str, Any] | None:
     players = val_universe.get("players") or {}
     if gsis_or_name and gsis_or_name in players:
@@ -389,33 +398,65 @@ def render_lab_page(
     if p1 and p2:
         pl1, pl2 = p1["pillars"], p2["pillars"]
 
-        def row_cmp(lbl: str, raw1, raw2, fmt_fn, higher_better: bool = True) -> str:
+        def row_cmp(lbl: str, raw1, raw2, fmt_fn, higher_better: bool = True, gl_key: str = "") -> str:
             w1 = raw1 is not None and raw2 is not None and ((raw1 > raw2) if higher_better else (raw1 < raw2))
             w2 = raw1 is not None and raw2 is not None and ((raw2 > raw1) if higher_better else (raw2 < raw1))
+            lbl_html = _tip(gl_key, escape(lbl)) if gl_key else escape(lbl)
             return (
-                f"<tr><th>{escape(lbl)}</th>"
+                f"<tr><th>{lbl_html}</th>"
                 f"<td class='num{' win-cell' if w1 else ''}'>{escape(fmt_fn(raw1))}</td>"
                 f"<td class='num{' win-cell' if w2 else ''}'>{escape(fmt_fn(raw2))}</td></tr>"
             )
 
         rows_html = "".join(
             [
-                row_cmp("Income (Your DCF)", pl1["income"]["mid"], pl2["income"]["mid"], fmt_i),
-                row_cmp("Peer Comps", pl1["comps"]["mid"], pl2["comps"]["mid"], fmt_i),
-                row_cmp("Precedent Trades", pl1["precedent"]["mid"], pl2["precedent"]["mid"], fmt_i),
-                row_cmp("Cost (Draft Cap)", pl1["cost"]["mid"], pl2["cost"]["mid"], fmt_i),
-                row_cmp("DCF vs Mkt Edge", p1.get("mispricingPct"), p2.get("mispricingPct"), lambda v: f"{v:+.1f}%" if v is not None else "—"),
-                row_cmp("Projected PPG", p1["thesisPpg"], p2["thesisPpg"], lambda v: f"{v:.1f}"),
-                row_cmp("Weekly σ (lower=safer)", p1["weeklySd"], p2["weeklySd"], lambda v: f"±{v:.1f}", higher_better=False),
-                row_cmp("Empirical Leverage", p1["leverage"]["score"], p2["leverage"]["score"], lambda v: str(v)),
-                f"<tr><th>Age · Draft Pick</th><td class='num'>{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}</td><td class='num'>{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}</td></tr>",
+                row_cmp("Income (Your DCF)", pl1["income"]["mid"], pl2["income"]["mid"], fmt_i, gl_key="dcf"),
+                row_cmp("Peer Comps", pl1["comps"]["mid"], pl2["comps"]["mid"], fmt_i, gl_key="comps"),
+                row_cmp("Precedent Trades", pl1["precedent"]["mid"], pl2["precedent"]["mid"], fmt_i, gl_key="market"),
+                row_cmp("Cost (Draft Cap)", pl1["cost"]["mid"], pl2["cost"]["mid"], fmt_i, gl_key="cost"),
+                row_cmp("DCF vs Mkt Edge", p1.get("mispricingPct"), p2.get("mispricingPct"), lambda v: f"{v:+.1f}%" if v is not None else "—", gl_key="market_edge"),
+                row_cmp("Projected PPG", p1["thesisPpg"], p2["thesisPpg"], lambda v: f"{v:.1f}", gl_key="par"),
+                row_cmp("Weekly σ (lower=safer)", p1["weeklySd"], p2["weeklySd"], lambda v: f"±{v:.1f}", higher_better=False, gl_key="weekly_sd"),
+                row_cmp("Empirical Leverage", p1["leverage"]["score"], p2["leverage"]["score"], lambda v: str(v), gl_key="leverage_score"),
+                f"<tr><th>{_tip('age_curve', 'Age · Draft Pick')}</th><td class='num'>{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}</td><td class='num'>{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}</td></tr>",
             ]
         )
+        dcf_diff = int(p1["intrinsicValue"] - p2["intrinsicValue"])
+        leader_p, trailer_p = (p1, p2) if dcf_diff >= 0 else (p2, p1)
+        ppg_gap = float(leader_p["thesisPpg"] - trailer_p["thesisPpg"])
+        sd_gap = float(leader_p["weeklySd"] - trailer_p["weeklySd"])
+        age_gap = float(leader_p["age"] - trailer_p["age"])
+        mkt_gap = int((leader_p.get("marketValue") or 0) - (trailer_p.get("marketValue") or 0))
+        lead_reasons = []
+        if abs(ppg_gap) >= 0.3:
+            lead_reasons.append(f"{ppg_gap:+.1f} projected PPG")
+        if abs(age_gap) >= 0.4:
+            lead_reasons.append(f"{abs(age_gap):.1f} yrs {'younger' if age_gap < 0 else 'older'} on the age curve")
+        if abs(sd_gap) >= 0.4:
+            lead_reasons.append(f"{abs(sd_gap):.1f} pts {'tighter' if sd_gap < 0 else 'wider'} weekly σ")
+        reason_str = ", ".join(lead_reasons) or "nearly identical cash-flow and age profiles"
+        h2h_math = (
+            f'<details class="math-disclosure" style="margin-top:12px;">'
+            f'<summary>Show the Math · Why {escape(leader_p["name"])} Leads <span class="math-summary-meta">{abs(dcf_diff):+,} DCF gap</span></summary>'
+            f'<div class="math-body">'
+            f'<div class="math-step">'
+            f'<div class="math-step-head"><span class="math-step-num">01</span><span class="math-step-title">Intrinsic Cash-Flow Spread</span><span class="math-step-out">{escape(leader_p["name"])} +{abs(dcf_diff):,}</span></div>'
+            f'<div class="math-formula-bar">{escape(leader_p["name"])} ({leader_p["intrinsicValue"]:,}) − {escape(trailer_p["name"])} ({trailer_p["intrinsicValue"]:,}) = {abs(dcf_diff):+,} Equity Pts</div>'
+            f'<p class="meta-sm" style="margin:6px 0 0;">Driven by {escape(reason_str)}. Market currently prices the spread at <strong>{mkt_gap:+,}</strong>.</p>'
+            f'</div>'
+            f'<div class="math-step">'
+            f'<div class="math-step-head"><span class="math-step-num">02</span><span class="math-step-title">Risk &amp; Usage Profile</span><span class="math-step-out">σ ±{leader_p["weeklySd"]:.1f} vs ±{trailer_p["weeklySd"]:.1f}</span></div>'
+            f'<p class="meta-sm" style="margin:4px 0 0;">'
+            f'<strong>{escape(p1["name"])}:</strong> {p1["thesisPpg"]:.1f} PPG, leverage {p1["leverage"]["score"]} ({escape(p1["leverage"]["tier"])}). '
+            f'<strong>{escape(p2["name"])}:</strong> {p2["thesisPpg"]:.1f} PPG, leverage {p2["leverage"]["score"]} ({escape(p2["leverage"]["tier"])}).'
+            f'</p></div>'
+            f'</div></details>'
+        )
         h2h_table = (
-            f"<table class='sheet-table compact'><thead><tr><th>4-Pillar Metric</th>"
+            f"<table class='sheet-table compact'><thead><tr><th>{_tip('football_field', '4-Pillar Metric')}</th>"
             f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p1['gsisId'])}' style='color:var(--orange);'>{escape(p1['name'])}</a></th>"
             f"<th class='num'><a href='/player?gsis={urllib.parse.quote(p2['gsisId'])}' style='color:var(--blue);'>{escape(p2['name'])}</a></th>"
-            f"</tr></thead><tbody>{rows_html}</tbody></table>"
+            f"</tr></thead><tbody>{rows_html}</tbody></table>{h2h_math}"
         )
 
     burrow = _find_player(val_universe, "Joe Burrow", ("Joe Burrow",))

@@ -997,49 +997,33 @@ def shell_nav(user, active=None, thesis=None):
         return f'<a href="{href}"{cls}>{label}</a>'
 
     t_name = (thesis.name if thesis else "Razzle Baseline")
-    if len(t_name) > 22:
-        t_name = t_name[:20] + "…"
-    model_btn = f'<button type="button" class="nav-model-btn" data-open-drawer title="Open 8-Lever Valuation Instrument">⚙ {h(t_name)}</button>'
-    theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme">☾ Espresso</button>'
+    short_model = "Model" if t_name == "Razzle Baseline" else (t_name[:14] + "…" if len(t_name) > 15 else t_name)
+    model_btn = f'<button type="button" class="nav-model-btn" data-open-drawer title="Active thesis: {h(t_name)} · Open 8-Lever Instrument">⚙ {h(short_model)}</button>'
+    theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme" aria-label="Toggle Sand and Espresso theme">☾</button>'
     search_box = (
         '<div class="rz-picker nav-search" data-player-picker data-picker-mode="navigate">'
         '<input type="search" class="rz-picker-input nav-search-input" autocomplete="off" '
         'placeholder="Find player (/)…" aria-label="Search NFL players">'
         '</div>'
     )
-
-    if not user:
-        return (
-            '<nav class="rooms" aria-label="Rooms">'
-            '<div class="room-tabs">'
-            + item("/screener/", "Screener", "screener")
-            + item("/lab", "Player Lab", "lab")
-            + item("/league-lab", "League Lab", "league-lab")
-            + item("/trade", "Trade", "trade")
-            + "</div>"
-            '<div class="nav-utils">'
-            + search_box
-            + model_btn
-            + theme_btn
-            + item("/login", "Sign in", "signin")
-            + "</div></nav>"
-        )
+    switch_lbl = "Switch League" if user else "Connect League"
+    switch_pill = f'<a href="/connect" class="nav-ghost nav-switch-pill">{switch_lbl}</a>'
 
     return (
         '<nav class="rooms" aria-label="Rooms">'
         '<div class="room-tabs">'
-        + item("/home", "Home", "home")
+        + item("/home", "My League", "home")
         + item("/screener/", "Screener", "screener")
-        + item("/lab", "Player Lab", "lab")
         + item("/league-lab", "League Lab", "league-lab")
-        + item("/trade", "Trade", "trade")
+        + item("/lab", "Compare", "lab")
         + item("/war-room", "War Room", "war")
+        + item("/glossary", "Glossary", "glossary")
         + "</div>"
         '<div class="nav-utils">'
         + search_box
         + model_btn
         + theme_btn
-        + '<form method="post" action="/logout" style="margin:0;"><button type="submit" class="nav-ghost">Sign out</button></form>'
+        + switch_pill
         + "</div></nav>"
     )
 
@@ -1049,7 +1033,7 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
     from razzle.views import render_model_drawer
 
     th = thesis or UserThesis()
-    logo_href = "/home" if user else "/"
+    logo_href = "/"
     body_class = " ".join(part for part in (page, "war" if war else "") if part)
     tagline_html = f'<p class="page-kicker">{h(tagline)}</p>' if tagline else ""
     doc_title = f"{title} · Razzle" if title != "Razzle" else "Razzle"
@@ -1060,9 +1044,10 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{h(doc_title)}</title>
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Luckiest+Guy&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Luckiest+Guy&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/design/tokens.css">
 <link rel="stylesheet" href="/shell.css">
 {extra_head}
@@ -1086,6 +1071,86 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 </body>
 </html>
 """
+
+
+def render_connect_hero(
+    *,
+    next_path="/home",
+    heading="Connect Your Sleeper League",
+    subtitle="Enter your Sleeper username — no account or password required.",
+    error=None,
+    current_league="",
+):
+    err_html = f'<p class="error" style="margin:0 0 12px;">{h(error)}</p>' if error else ""
+    cur_html = (
+        f'<p class="meta-sm" style="margin:0 0 12px;">Currently viewing: <strong>{h(current_league)}</strong> — switch anytime below.</p>'
+        if current_league
+        else ""
+    )
+    return f"""
+<section class="connect-hero-card card stripe-orange">
+  <p class="connect-kicker">Instant Sleeper Sync · Zero Password Wall</p>
+  <h1 class="connect-title">{h(heading)}</h1>
+  <p class="connect-sub">{h(subtitle)}</p>
+  {cur_html}
+  {err_html}
+  <form method="post" action="/guest/connect" class="connect-form-row">
+    <input type="hidden" name="next" value="{h(next_path)}">
+    <label for="connect-sleeper-user" class="sr-only">Sleeper username</label>
+    <input id="connect-sleeper-user" name="username" type="text" class="connect-input" autocomplete="off"
+           placeholder="Your Sleeper username (e.g. leshk12)" required>
+    <button type="submit" class="primary">Connect League →</button>
+  </form>
+  <div class="connect-divider"><span>or launch a live league in 1 click</span></div>
+  <div class="connect-demos">
+    <form method="post" action="/guest/connect">
+      <input type="hidden" name="username" value="leshk12">
+      <input type="hidden" name="next" value="{h(next_path)}">
+      <button type="submit" class="connect-demo-btn">
+        <strong>TheRealNFL</strong>
+        <span>Dynasty Median · leshk12</span>
+      </button>
+    </form>
+    <form method="post" action="/guest/connect">
+      <input type="hidden" name="username" value="gwyontanamobay">
+      <input type="hidden" name="next" value="{h(next_path)}">
+      <button type="submit" class="connect-demo-btn">
+        <strong>THE HIREMATH OPEN</strong>
+        <span>Redraft 1QB · gwyontanamobay</span>
+      </button>
+    </form>
+  </div>
+  <p class="meta-sm" style="margin:18px 0 0;">
+    Or explore without a league: <a href="/screener/">Forever-Free Screener</a> · <a href="/lab">Compare Players</a> · <a href="/glossary">Plain-English Glossary</a>
+  </p>
+</section>
+"""
+
+
+def page_connect(*, next_path="/home", active="home", title="Connect League", war=False, error=None, user=None, thesis=None, current_league=""):
+    heading = "Enter the War Room" if active == "war" else "Connect Your Sleeper League"
+    subtitle = (
+        "Enter your Sleeper username so Razzle's six specialists already know your roster, scoring rules, and rivals — no password required."
+        if active == "war"
+        else "Enter your Sleeper username — no account or password required. Your rosters, scoring rules, and playoff odds load automatically."
+    )
+    body = render_connect_hero(
+        next_path=next_path,
+        heading=heading,
+        subtitle=subtitle,
+        error=error,
+        current_league=current_league,
+    )
+    return layout(
+        title,
+        body,
+        user=user,
+        war=war,
+        active=active,
+        page="page-connect",
+        thesis=thesis,
+        return_to=next_path,
+    )
 
 
 def page_auth(error=None):
@@ -2430,6 +2495,52 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/screener"):
             self.serve_static(path)
             return
+        if path == "/api/glossary.json":
+            from razzle.glossary import glossary_payload
+
+            self.send_json(200, glossary_payload())
+            return
+        if path == "/glossary":
+            from razzle.glossary import render_glossary_page
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            th = load_user_thesis(user, self, query=params)
+            body = render_glossary_page(h)
+            self.send_html(
+                200,
+                layout(
+                    "Glossary",
+                    body,
+                    user=user,
+                    active="glossary",
+                    page="page-glossary",
+                    thesis=th,
+                    return_to="/glossary",
+                ),
+            )
+            return
+        if path == "/connect":
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            th = load_user_thesis(user, self, query=params)
+            next_p = params.get("next") or "/home"
+            if not (next_p.startswith("/") and not next_p.startswith("//")):
+                next_p = "/home"
+            link = get_link(user["id"]) if user else None
+            cur_lg = (link.get("league_name") or link.get("username") or "") if link else ""
+            self.send_html(
+                200,
+                page_connect(
+                    next_path=next_p,
+                    active="home",
+                    title="Connect League",
+                    user=user,
+                    thesis=th,
+                    current_league=cur_lg,
+                ),
+            )
+            return
         if path in ("/login", "/signin"):
             if user:
                 self.redirect("/home")
@@ -2438,7 +2549,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/home":
             if not user:
-                self.redirect("/login")
+                th = load_user_thesis(None, self)
+                self.send_html(200, page_connect(next_path="/home", active="home", title="My League", thesis=th))
                 return
             self.send_html(200, self.home_html(user))
             return
@@ -2605,7 +2717,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/war-room":
             if not user:
-                self.redirect("/login")
+                th = load_user_thesis(None, self)
+                self.send_html(
+                    200,
+                    page_connect(next_path="/war-room", active="war", title="War Room", war=True, thesis=th),
+                )
                 return
             self.send_html(200, self.war_html(user))
             return
@@ -2794,9 +2910,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def post_guest_connect(self, form):
         """One-click live session + Sleeper league connect for instant walkthroughs."""
+        next_url = str(form.get("next") or "").strip()
+        if not (next_url.startswith("/") and not next_url.startswith("//")):
+            next_url = "/home"
         username = clean_username(form.get("username"))
         if not username:
-            self.redirect("/login")
+            th = load_user_thesis(None, self)
+            self.send_html(
+                400,
+                page_connect(
+                    next_path=next_url,
+                    active="war" if next_url == "/war-room" else "home",
+                    title="Connect League",
+                    war=(next_url == "/war-room"),
+                    error="Enter a valid Sleeper username (letters, numbers, _, -, .).",
+                    thesis=th,
+                ),
+            )
             return
         email = f"{username.lower()}@razzle.local"
         with DB() as conn:
@@ -2816,11 +2946,22 @@ class Handler(BaseHTTPRequestHandler):
                 (token, user_id, now()),
             )
         user = {"id": user_id, "email": email}
-        self._connect_sleeper_user(user, username, auto_select=True)
+        _choices, err = self._connect_sleeper_user(user, username, auto_select=True)
+        if err:
+            th = load_user_thesis(user, self)
+            self.send_html(
+                400,
+                page_connect(
+                    next_path=next_url,
+                    active="war" if next_url == "/war-room" else "home",
+                    title="Connect League",
+                    war=(next_url == "/war-room"),
+                    error=err,
+                    thesis=th,
+                ),
+            )
+            return
         th = load_user_thesis(user, self)
-        next_url = str(form.get("next") or "").strip()
-        if not (next_url.startswith("/") and not next_url.startswith("//")):
-            next_url = "/home"
         self.redirect(next_url, [self.session_cookie(token), thesis_cookie_header(th)])
 
     def post_register(self, form):

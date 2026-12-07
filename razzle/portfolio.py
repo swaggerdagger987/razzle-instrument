@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import statistics
 import threading
 import time
@@ -348,6 +349,253 @@ def simulate_league_odds(
             "expMedWins": round(total_med_wins[r] / draws, 1),
         }
     return out
+
+
+def _compute_team_sensitivity(
+    teams_state: list[dict[str, Any]],
+    target_rid: int,
+    *,
+    remaining_matchups: list[list[tuple[int, int]]],
+    playoff_teams: int = 6,
+    league_average_match: bool = False,
+    playoff_seed_type: int = 0,
+    live_week_overrides: dict[int, dict[int, dict[str, float]]] | None = None,
+    base_playoff_pct: float,
+    base_title_pct: float,
+    base_bye_pct: float,
+    base_mu: float,
+    draws: int = 400,
+    seed: int = 20261204,
+) -> list[dict[str, Any]]:
+    """Fast (<15ms) deterministic Common-Random-Numbers sensitivity check for -5 / 0 / +5 / +10 PPG on `target_rid`."""
+    if not teams_state:
+        return []
+    rids = [int(t["roster_id"]) for t in teams_state]
+    if target_rid not in rids:
+        return []
+
+    n_teams = len(rids)
+    rid_to_idx = {r: i for i, r in enumerate(rids)}
+    t_idx = rid_to_idx[target_rid]
+    idx_range = list(range(n_teams))
+    other_idxs = [i for i in idx_range if i != t_idx]
+
+    mus = [max(40.0, float(t.get("weeklyMu") or 90.0)) for t in teams_state]
+    sds = [max(8.0, float(t.get("weeklySd") or 18.0)) for t in teams_state]
+    base_w = [float(t.get("wins") or 0) + 0.5 * float(t.get("ties") or 0) for t in teams_state]
+    base_pf = [float(t.get("pf") or 0.0) for t in teams_state]
+    live_ovr = live_week_overrides or {}
+    n_playoffs = max(2, min(n_teams, int(playoff_teams or 6)))
+    deltas = (-5, 0, 5, 10)
+    target_mus = tuple(max(40.0, mus[t_idx] + float(dv)) for dv in deltas)
+
+    # Pre-index schedule and live overrides for tight inner-loop execution
+    sched_indexed: list[tuple[list[tuple[int, int]], int | None, list[tuple[float, float, float] | None]]] = []
+    for wk_idx, pairs in enumerate(remaining_matchups):
+        other_pairs: list[tuple[int, int]] = []
+        t_opp: int | None = None
+        for a, b in pairs:
+            ia = rid_to_idx.get(a)
+            ib = rid_to_idx.get(b)
+            if ia is None or ib is None:
+                continue
+            if ia == t_idx:
+                t_opp = ib
+            elif ib == t_idx:
+                t_opp = ia
+            else:
+                other_pairs.append((ia, ib))
+        wk_live = live_ovr.get(wk_idx) or {}
+        live_list: list[tuple[float, float, float] | None] = [None] * n_teams
+        for r, ov in wk_live.items():
+            ir = rid_to_idx.get(r)
+            if ir is not None:
+                live_list[ir] = (float(ov["banked"]), float(ov["remMu"]), float(ov["remSd"]))
+        sched_indexed.append((other_pairs, t_opp, live_list))
+
+    gauss = random.Random(seed).gauss
+    po_cnt = [0, 0, 0, 0]
+    ti_cnt = [0, 0, 0, 0]
+    by_cnt = [0, 0, 0, 0]
+    mid_hi = n_teams // 2
+    mid_lo = mid_hi - 1
+    is_even = (n_teams % 2) == 0
+    t_sd = sds[t_idx]
+
+    for _ in range(draws):
+        shared_w = base_w[:]
+        shared_pf = base_pf[:]
+        wk_target_scores: list[tuple[float, float, float, float]] = []
+        wk_other_scores: list[list[float]] = []
+        wk_other_sorted: list[list[float] | None] = []
+        wk_t_opp: list[int | None] = []
+
+        for other_pairs, t_opp, live_list in sched_indexed:
+            scores = [0.0] * n_teams
+            for i in other_idxs:
+                lv = live_list[i]
+                if lv is not None:
+                    banked, rmu, rsd = lv
+                    rem = rmu + rsd * gauss(0.0, 1.0) if rmu > 0.0 else 0.0
+                    sc = banked + (rem if rem > 0.0 else 0.0)
+                else:
+                    sc = mus[i] + sds[i] * gauss(0.0, 1.0)
+                    if sc < 20.0:
+                        sc = 20.0
+                scores[i] = sc
+                shared_pf[i] += sc
+
+            lv_t = live_list[t_idx]
+            if lv_t is not None:
+                banked, rmu, rsd = lv_t
+                rem = rmu + rsd * gauss(0.0, 1.0) if rmu > 0.0 else 0.0
+                sc_l = banked + (rem if rem > 0.0 else 0.0)
+                t_scs = (sc_l, sc_l, sc_l, sc_l)
+            else:
+                zt = gauss(0.0, 1.0)
+                s0 = target_mus[0] + t_sd * zt
+                s1 = target_mus[1] + t_sd * zt
+                s2 = target_mus[2] + t_sd * zt
+                s3 = target_mus[3] + t_sd * zt
+                t_scs = (
+                    s0 if s0 > 20.0 else 20.0,
+                    s1 if s1 > 20.0 else 20.0,
+                    s2 if s2 > 20.0 else 20.0,
+                    s3 if s3 > 20.0 else 20.0,
+                )
+
+            for ia, ib in other_pairs:
+                sa = scores[ia]
+                sb = scores[ib]
+                if sa > sb + 1e-9:
+                    shared_w[ia] += 1.0
+                elif sb > sa + 1e-9:
+                    shared_w[ib] += 1.0
+                else:
+                    shared_w[ia] += 0.5
+                    shared_w[ib] += 0.5
+
+            wk_target_scores.append(t_scs)
+            wk_other_scores.append(scores)
+            wk_t_opp.append(t_opp)
+            wk_other_sorted.append(sorted(scores[i] for i in other_idxs) if league_average_match else None)
+
+        # Pre-draw per-team playoff round scores for non-target teams once
+        z1 = [gauss(0.0, 1.0) for _ in idx_range]
+        z2 = [gauss(0.0, 1.0) for _ in idx_range]
+        z3 = [gauss(0.0, 1.0) for _ in idx_range]
+        p1 = [max(20.0, mus[i] + sds[i] * z1[i]) for i in idx_range]
+        p2 = [max(20.0, mus[i] + sds[i] * z2[i]) for i in idx_range]
+        p3 = [max(20.0, mus[i] + sds[i] * z3[i]) for i in idx_range]
+        z1_t, z2_t, z3_t = z1[t_idx], z2[t_idx], z3[t_idx]
+
+        for di in (0, 1, 2, 3):
+            w = shared_w[:]
+            pf = shared_pf[:]
+            for wi in range(len(wk_target_scores)):
+                t_sc = wk_target_scores[wi][di]
+                pf[t_idx] += t_sc
+                opp = wk_t_opp[wi]
+                scores = wk_other_scores[wi]
+                if opp is not None:
+                    so = scores[opp]
+                    if t_sc > so + 1e-9:
+                        w[t_idx] += 1.0
+                    elif so > t_sc + 1e-9:
+                        w[opp] += 1.0
+                    else:
+                        w[t_idx] += 0.5
+                        w[opp] += 0.5
+                if league_average_match:
+                    ov = wk_other_sorted[wi]
+                    if ov is not None:
+                        vals = ov[:]
+                        vals.append(t_sc)
+                        vals.sort()
+                        med = (vals[mid_lo] + vals[mid_hi]) * 0.5 if is_even else vals[mid_hi]
+                        for i in other_idxs:
+                            sc_o = scores[i]
+                            if sc_o > med + 1e-9:
+                                w[i] += 1.0
+                            elif sc_o >= med - 1e-9:
+                                w[i] += 0.5
+                        if t_sc > med + 1e-9:
+                            w[t_idx] += 1.0
+                        elif t_sc >= med - 1e-9:
+                            w[t_idx] += 0.5
+
+            # Combined sort key avoids tuple allocation overhead
+            ranked = sorted(idx_range, key=lambda i: w[i] * 100000.0 + pf[i], reverse=True)
+            seeds = ranked[:n_playoffs]
+            if t_idx in seeds:
+                po_cnt[di] += 1
+
+            tm = target_mus[di]
+            p1[t_idx] = max(20.0, tm + t_sd * z1_t)
+            p2[t_idx] = max(20.0, tm + t_sd * z2_t)
+            p3[t_idx] = max(20.0, tm + t_sd * z3_t)
+
+            if n_playoffs >= 6:
+                s0, s1, s2, s3, s4, s5 = seeds[0], seeds[1], seeds[2], seeds[3], seeds[4], seeds[5]
+                if t_idx == s0 or t_idx == s1:
+                    by_cnt[di] += 1
+                if p1[s2] >= p1[s5]:
+                    qf1_rk, qf1_tm = 2, s2
+                else:
+                    qf1_rk, qf1_tm = 5, s5
+                if p1[s3] >= p1[s4]:
+                    qf2_rk, qf2_tm = 3, s3
+                else:
+                    qf2_rk, qf2_tm = 4, s4
+                if playoff_seed_type == 1:
+                    if qf1_rk > qf2_rk:
+                        opp1, opp2 = qf1_tm, qf2_tm
+                    else:
+                        opp1, opp2 = qf2_tm, qf1_tm
+                else:
+                    opp1, opp2 = qf2_tm, qf1_tm
+                sf1 = s0 if p2[s0] >= p2[opp1] else opp1
+                sf2 = s1 if p2[s1] >= p2[opp2] else opp2
+                champ = sf1 if p3[sf1] >= p3[sf2] else sf2
+            elif n_playoffs >= 4:
+                sf1 = seeds[0] if p2[seeds[0]] >= p2[seeds[3]] else seeds[3]
+                sf2 = seeds[1] if p2[seeds[1]] >= p2[seeds[2]] else seeds[2]
+                champ = sf1 if p3[sf1] >= p3[sf2] else sf2
+            else:
+                champ = seeds[0] if p3[seeds[0]] >= p3[seeds[1]] else seeds[1]
+
+            if champ == t_idx:
+                ti_cnt[di] += 1
+
+    inv_draws = 100.0 / float(draws)
+    base_po_s = po_cnt[1] * inv_draws
+    base_ti_s = ti_cnt[1] * inv_draws
+    base_by_s = by_cnt[1] * inv_draws
+
+    rows: list[dict[str, Any]] = []
+    for di, dv in enumerate(deltas):
+        if dv == 0:
+            po = round(base_playoff_pct, 1)
+            ti = round(base_title_pct, 1)
+            by = round(base_bye_pct, 1)
+        else:
+            po = round(max(0.0, min(100.0, base_playoff_pct + (po_cnt[di] * inv_draws - base_po_s))), 1)
+            ti = round(max(0.0, min(100.0, base_title_pct + (ti_cnt[di] * inv_draws - base_ti_s))), 1)
+            by = round(max(0.0, min(100.0, base_bye_pct + (by_cnt[di] * inv_draws - base_by_s))), 1)
+        rows.append(
+            {
+                "deltaPpg": dv,
+                "label": "Current" if dv == 0 else f"{dv:+d} PPG",
+                "weeklyMu": round(max(40.0, base_mu + float(dv)), 1),
+                "playoffPct": po,
+                "titlePct": ti,
+                "byePct": by,
+                "deltaPlayoff": round(po - base_playoff_pct, 1),
+                "deltaTitle": round(ti - base_title_pct, 1),
+                "isCurrent": dv == 0,
+            }
+        )
+    return rows
 
 
 def _build_remaining_schedule_with_live(
@@ -800,6 +1048,32 @@ def build_league_intelligence(
         win_now_tension = 20.0 if (win_pct >= 0.55 and avg_age >= 26.0) else (10.0 if win_pct < 0.35 else 5.0)
         pressure = int(round(min(98.0, max(12.0, bubble_tension + activity_tension + win_now_tension))))
         pressure_tier = "Desperate" if pressure >= 70 else ("Motivated" if pressure >= 45 else "Comfortable")
+        window_reason = (
+            "Win-now veteran core (Win% ≥ 55%, avg age ≥ 26)"
+            if (win_pct >= 0.55 and avg_age >= 26.0)
+            else ("Rebuild window (Win% < 35%)" if win_pct < 0.35 else "Balanced contender window")
+        )
+        bubble_pts = round(bubble_tension, 1)
+        activity_pts = round(activity_tension, 1)
+        window_pts = round(win_now_tension, 1)
+        pressure_breakdown = {
+            "winPct": round(win_pct, 3),
+            "gamesPlayed": int(wins + losses + ties),
+            "trades": int(act["trades"]),
+            "waivers": int(act["waivers"]),
+            "avgAge": avg_age,
+            "bubblePts": bubble_pts,
+            "activityPts": activity_pts,
+            "windowPts": window_pts,
+            "windowReason": window_reason,
+            "rawTotal": round(bubble_tension + activity_tension + win_now_tension, 1),
+            "total": pressure,
+            "tier": pressure_tier,
+            "formula": (
+                f"clamp({bubble_pts:.1f} bubble + {activity_pts:.1f} activity "
+                f"+ {window_pts:.1f} window, 12..98) = {pressure}/100"
+            ),
+        }
 
         teams_enriched.append(
             {
@@ -833,6 +1107,7 @@ def build_league_intelligence(
                 "archetype": archetype,
                 "pressure": pressure,
                 "pressureTier": pressure_tier,
+                "pressureBreakdown": pressure_breakdown,
                 "isMine": rid in set(snapshot.get("mine") or []),
             }
         )
@@ -885,12 +1160,26 @@ def build_league_intelligence(
         )
     )
 
-    # Roster flags & League Trade Targets (Build Step 3!)
+    # Roster flags, What-Changes-Your-Calculus sensitivity, & League Trade Targets
     mine_teams = [t for t in teams_enriched if t["isMine"]]
     flags: list[dict[str, Any]] = []
     targets: list[dict[str, Any]] = []
     if mine_teams:
         my = mine_teams[0]
+        my["sensitivity"] = _compute_team_sensitivity(
+            teams_enriched,
+            int(my["roster_id"]),
+            remaining_matchups=rem_sched,
+            playoff_teams=scoring.playoff_teams,
+            league_average_match=scoring.league_average_match,
+            playoff_seed_type=scoring.playoff_seed_type,
+            live_week_overrides=live_ovr,
+            base_playoff_pct=float(my["playoffPct"]),
+            base_title_pct=float(my["titlePct"]),
+            base_bye_pct=float(my["byePct"]),
+            base_mu=float(my["weeklyMu"]),
+            draws=min(400, max(100, int(draws))),
+        )
         # 1. Undervalued cornerstone on your roster
         under = [a for a in my["assets"] if (a.get("mispricingPct") or 0) >= 12.0 and a["intrinsic"] >= 2000]
         under.sort(key=lambda x: -(x.get("mispricing") or 0))
@@ -956,6 +1245,30 @@ def build_league_intelligence(
                     )
         targets.sort(key=lambda x: -(x["edge"] * (1.0 + x["ownerPressure"] / 200.0)))
 
+    rem_week_nums = list(range(max(1, start_wk), max(1, scoring.playoff_week_start)))[: len(rem_sched)]
+    odds_math = {
+        "draws": int(draws),
+        "remainingWeeks": len(rem_sched),
+        "remainingWeekNumbers": rem_week_nums,
+        "gamesPerWeek": 2 if scoring.league_average_match else 1,
+        "leagueAverageMatch": bool(scoring.league_average_match),
+        "playoffTeams": int(scoring.playoff_teams),
+        "playoffWeekStart": int(scoring.playoff_week_start),
+        "reseed": bool(scoring.playoff_seed_type == 1),
+        "reseedLabel": (
+            "Re-seeded (#1 faces lowest surviving seed)"
+            if scoring.playoff_seed_type == 1
+            else "Fixed bracket"
+        ),
+        "liveWeek": live_week,
+        "medianExplainer": (
+            "Dual-win Median scoring: every team plays 2 games per week — 1 head-to-head matchup plus "
+            "1 game against the weekly league median score. Steady, high-floor rosters gain an extra edge."
+            if scoring.league_average_match
+            else "Standard head-to-head scoring: 1 matchup win per week, with Points For (PF) breaking playoff tiebreakers."
+        ),
+    }
+
     out = {
         "leagueId": league_id,
         "leagueName": scoring.name,
@@ -965,6 +1278,7 @@ def build_league_intelligence(
         "remainingSchedule": rem_sched,
         "liveWeek": live_week,
         "liveWeekOverrides": live_ovr,
+        "oddsMath": odds_math,
         "precedentTrades": precedent_trades,
         "flags": flags,
         "tradeTargets": targets[:8],
@@ -1261,6 +1575,7 @@ def simulate_league_moves(
                 "archetype": t["archetype"],
                 "pressure": t["pressure"],
                 "pressureTier": t["pressureTier"],
+                "pressureBreakdown": t.get("pressureBreakdown"),
                 "beforeTitle": t["titlePct"],
                 "afterTitle": aft_title,
                 "deltaTitle": round(aft_title - t["titlePct"], 1),

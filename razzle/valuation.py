@@ -455,28 +455,37 @@ def compute_valuations(
         w24_mult = max(0.0, 1.0 - 0.95 * t_recency)
 
         num, den = 0.0, 0.0
+        num_no_td = 0.0
+        w_eng = w26 = w25 = w24 = 0.0
         if eng_proj is not None and eng_proj > 0:
-            w = 4.5 * w_eng_mult
-            num += eng_proj * w
-            den += w
+            w_eng = 4.5 * w_eng_mult
+            num += eng_proj * w_eng
+            num_no_td += eng_proj * w_eng
+            den += w_eng
         if ppg26 is not None and gp26 > 0:
-            w = min(13.0, gp26) * 0.85 * w26_mult
-            num += ppg26 * w
-            den += w
+            w26 = min(13.0, gp26) * 0.85 * w26_mult
+            num += ppg26 * w26
+            num_no_td += (act26 if act26 is not None else ppg26) * w26
+            den += w26
         if ppg25 is not None and gp25 > 0:
-            w = min(14.0, gp25) * 0.42 * w25_mult
-            num += ppg25 * w
-            den += w
+            w25 = min(14.0, gp25) * 0.42 * w25_mult
+            num += ppg25 * w25
+            num_no_td += (act25 if act25 is not None else ppg25) * w25
+            den += w25
         if ppg24 is not None and gp24 >= 6 and w24_mult > 0:
-            w = min(14.0, gp24) * (0.34 if gp25 < 10 else 0.18) * w24_mult
-            num += ppg24 * w
-            den += w
+            w24 = min(14.0, gp24) * (0.34 if gp25 < 10 else 0.18) * w24_mult
+            num += ppg24 * w24
+            num_no_td += (act24 if act24 is not None else ppg24) * w24
+            den += w24
 
         dc_score = _draft_capital_score(draft_pick, pos)
         if den > 0:
             base_ppg = num / den
+            base_ppg_no_td = num_no_td / den
+            td_adj_pct = round(100.0 * (base_ppg - base_ppg_no_td) / max(0.5, base_ppg_no_td), 2)
         else:
             base_ppg = rep_map[pos] * (0.65 + 0.55 * (dc_score / 100.0))
+            td_adj_pct = 0.0
 
         # Lever 2: Konami Code (QB rushing premium vs pocket purist)
         konami_mult = 1.0
@@ -546,6 +555,40 @@ def compute_valuations(
             "r26": r26,
             "r25": r25,
             "meta": meta,
+            "_ppgMeta": {
+                "season26": {
+                    "ppg": round(ppg26, 2) if ppg26 is not None else None,
+                    "rawPpg": round(act26, 2) if act26 is not None else None,
+                    "gp": int(round(gp26)),
+                    "weight": round(w26 / den, 4) if den > 0 else 0.0,
+                    "rawWeight": round(w26, 2),
+                },
+                "season25": {
+                    "ppg": round(ppg25, 2) if ppg25 is not None else None,
+                    "rawPpg": round(act25, 2) if act25 is not None else None,
+                    "gp": int(round(gp25)),
+                    "weight": round(w25 / den, 4) if den > 0 else 0.0,
+                    "rawWeight": round(w25, 2),
+                },
+                "season24": {
+                    "ppg": round(ppg24, 2) if ppg24 is not None else None,
+                    "rawPpg": round(act24, 2) if act24 is not None else None,
+                    "gp": int(round(gp24)),
+                    "weight": round(w24 / den, 4) if den > 0 else 0.0,
+                    "rawWeight": round(w24, 2),
+                },
+                "enginePrior": {
+                    "ppg": round(eng_proj, 2) if (eng_proj is not None and eng_proj > 0) else None,
+                    "weight": round(w_eng / den, 4) if den > 0 else 0.0,
+                    "rawWeight": round(w_eng, 2),
+                },
+                "posMult": round(pos_mult, 4),
+                "tdAdjPct": td_adj_pct,
+                "konamiMult": round(konami_mult, 4),
+                "teamMultExact": round(team_mult, 4),
+                "nudgeMultExact": round(nudge_mult, 4),
+                "fallbackUsed": den <= 0,
+            },
         }
         pos_buckets[pos].append(gid)
 
@@ -618,20 +661,24 @@ def compute_valuations(
             news_mult: float,
             rec_mult: float,
             record_flows: bool = False,
-        ) -> tuple[float, float, float, list[dict[str, Any]]]:
+        ) -> tuple[float, float, float, list[dict[str, Any]], list[dict[str, Any]]]:
             flows: list[dict[str, Any]] = []
+            mb_flows: list[dict[str, Any]] = []
             pm = pl = ph = 0.0
             for yr_idx in range(horizon):
                 age_t = age0 + yr_idx
                 rel_age = age_multiplier(pos, age_t, rb_cliff=th.rb_cliff) / cur_age_mult
                 dev_bump = 1.0 + (0.045 * yr_idx if (age_t <= AGE_CURVE[pos][0] and yr_idx <= 2 and rec["dcScore"] >= 60) else 0.0)
                 if yr_idx == 0:
+                    season_mult = news_mult
                     proj_ppg_t = base_ppg_in * rel_age * dev_bump * news_mult
                     yr_games = (4.0 * avail_ratio) if (not effective_dynasty) else (games_base * 0.35 * avail_ratio)
                 elif yr_idx == 1:
+                    season_mult = rec_mult
                     proj_ppg_t = base_ppg_in * rel_age * dev_bump * rec_mult
                     yr_games = games_base
                 else:
+                    season_mult = 1.0
                     proj_ppg_t = base_ppg_in * rel_age * dev_bump
                     yr_games = games_base
                 raw_par_pg = proj_ppg_t - rep
@@ -643,10 +690,11 @@ def compute_valuations(
                 pl += max(0.0, ann_par * 0.86) / ((1.0 + r_low) ** yr_idx)
                 ph += (ann_par * 1.14) / ((1.0 + r_high) ** yr_idx)
                 if record_flows:
+                    lbl = "2026 ROS" if yr_idx == 0 else str(2026 + yr_idx)
                     flows.append(
                         {
                             "year": 2026 + yr_idx,
-                            "label": "2026 ROS" if yr_idx == 0 else str(2026 + yr_idx),
+                            "label": lbl,
                             "age": round(age_t, 1),
                             "games": round(yr_games, 1),
                             "ppg": round(proj_ppg_t, 1),
@@ -656,7 +704,24 @@ def compute_valuations(
                             "pvPar": round(pv_t, 1),
                         }
                     )
-            return pm, pl, ph, flows
+                    mb_flows.append(
+                        {
+                            "year": 2026 + yr_idx,
+                            "label": lbl,
+                            "age": round(age_t, 1),
+                            "ageMult": round(rel_age, 4),
+                            "devMult": round(dev_bump, 4),
+                            "seasonMult": round(season_mult, 4),
+                            "projPpg": round(proj_ppg_t, 2),
+                            "repPpg": round(rep, 2),
+                            "parPg": round(par_pg, 2),
+                            "games": round(yr_games, 2),
+                            "annualPar": round(ann_par, 2),
+                            "discFactor": round(df_mid, 4),
+                            "pvPar": round(pv_t, 3),
+                        }
+                    )
+            return pm, pl, ph, flows, mb_flows
 
         # Normalize anchors cleanly for Dynasty (with 0.35 Year-0 ROS slice) and Redraft (4.0 ROS games)
         norm_anchor = (470.0 * (horizon / 5.0) ** 0.72) if effective_dynasty else 46.0
@@ -675,10 +740,10 @@ def compute_valuations(
 
         # Step-by-step auditable CPA Valuation Bridge (reconciles to the exact point!)
         eff_ppg_no_gut = max(0.5, rec["basePpg"] * (rec["thesisPpg"] / max(0.01, rec["basePpg"] * rec["teamMult"] * rec["nudgeMult"])) + median_cf_adj)
-        pv_base_healthy, _, _, _ = _project_pv(eff_ppg_no_gut, 1.0, 1.0, 1.0, record_flows=False)
-        pv_gut_healthy, _, _, _ = _project_pv(eff_ppg0, 1.0, 1.0, 1.0, record_flows=False)
-        pv_after_avail, _, _, _ = _project_pv(eff_ppg0, ros_avail, 1.0, y1_rec_mult, record_flows=False)
-        pv_mid, pv_low, pv_high, cash_flows = _project_pv(eff_ppg0, ros_avail, ros_news_mult, y1_rec_mult, record_flows=True)
+        pv_base_healthy, _, _, _, _ = _project_pv(eff_ppg_no_gut, 1.0, 1.0, 1.0, record_flows=False)
+        pv_gut_healthy, _, _, _, _ = _project_pv(eff_ppg0, 1.0, 1.0, 1.0, record_flows=False)
+        pv_after_avail, _, _, _, _ = _project_pv(eff_ppg0, ros_avail, 1.0, y1_rec_mult, record_flows=False)
+        pv_mid, pv_low, pv_high, cash_flows, mb_cash_flows = _project_pv(eff_ppg0, ros_avail, ros_news_mult, y1_rec_mult, record_flows=True)
 
         allow_zero = (not effective_dynasty) and (ros_avail <= 0.001)
         eq_healthy_base = to_equity(pv_base_healthy, allow_zero=False)
@@ -687,6 +752,72 @@ def compute_valuations(
         dcf_mid = to_equity(pv_mid, allow_zero=allow_zero)
         dcf_low = 0 if allow_zero else max(0, min(dcf_mid - 150, to_equity(pv_low, allow_zero=allow_zero)))
         dcf_high = 0 if allow_zero else max(dcf_mid + 150, to_equity(pv_high, allow_zero=allow_zero))
+
+        raw_pre_cap = (
+            0.0
+            if (allow_zero and pv_mid <= 1e-6)
+            else (((max(0.0, pv_mid) / max(15.0, norm_anchor)) ** 0.88) * 8600.0 * pos_scale * factor_tilt + option_val)
+        )
+        pv_total_exact = round(sum(cf["pvPar"] for cf in mb_cash_flows), 3)
+        year_curve = []
+        for yr_idx in range(8):
+            age_t = age0 + yr_idx
+            rel_age = age_multiplier(pos, age_t, rb_cliff=th.rb_cliff) / cur_age_mult
+            dev_bump = 1.0 + (0.045 * yr_idx if (age_t <= AGE_CURVE[pos][0] and yr_idx <= 2 and rec["dcScore"] >= 60) else 0.0)
+            season_m = ros_news_mult if yr_idx == 0 else (y1_rec_mult if yr_idx == 1 else 1.0)
+            year_curve.append(
+                {
+                    "year": 2026 + yr_idx,
+                    "label": "2026 ROS" if yr_idx == 0 else str(2026 + yr_idx),
+                    "age": round(age_t, 1),
+                    "ageMult": round(rel_age, 4),
+                    "devMult": round(dev_bump, 4),
+                    "seasonMult": round(season_m, 4),
+                }
+            )
+        ppg_meta = rec["_ppgMeta"]
+        math_breakdown = {
+            "ppgSteps": {
+                "season26": ppg_meta["season26"],
+                "season25": ppg_meta["season25"],
+                "season24": ppg_meta["season24"],
+                "enginePrior": ppg_meta["enginePrior"],
+                "posMult": ppg_meta["posMult"],
+                "tdAdjPct": ppg_meta["tdAdjPct"],
+                "konamiMult": ppg_meta["konamiMult"],
+                "medianFloorAdj": round(median_cf_adj, 3),
+                "ceilingFloorAdj": round(cf_ppg_adj, 3),
+                "teamMult": ppg_meta["teamMultExact"],
+                "nudgeMult": ppg_meta["nudgeMultExact"],
+                "rosNewsMult": round(ros_news_mult, 4),
+                "basePpg": rec["basePpg"],
+                "finalPpg": round(eff_ppg0, 3),
+                "fallbackUsed": ppg_meta["fallbackUsed"],
+            },
+            "dcfModel": {
+                "effectiveDynasty": bool(effective_dynasty),
+                "horizonYears": int(horizon),
+                "discountRate": round(r_mid, 4),
+                "replacementPpg": round(rep, 2),
+                "durabilityGames": round(games_base, 2),
+                "rosGamesTotal": int(p_intel.get("rosGamesTotal", 4)),
+                "rosExpectedGames": round(float(p_intel.get("expectedRosGames", 4.0)), 2),
+                "rosAvailRatio": round(ros_avail, 4),
+                "rosNewsPct": round(ros_news_pct, 2),
+                "y1RecoveryPct": round(y1_rec_pct, 2),
+                "posScale": round(pos_scale, 4),
+                "factorTilt": round(factor_tilt, 6),
+                "optionVal": round(option_val, 4),
+                "normAnchor": round(norm_anchor, 4),
+                "allowZero": bool(allow_zero),
+                "pvTotal": pv_total_exact,
+                "finalIntrinsic": dcf_mid,
+                "rawPreCap": round(raw_pre_cap, 2),
+                "yearCurve": year_curve,
+            },
+            "cashFlows": mb_cash_flows,
+            "pillarNotes": {},
+        }
 
         bridge = {
             "healthyBase": eq_healthy_base,
@@ -754,6 +885,7 @@ def compute_valuations(
             "injury": bridge["status"] if bridge["status"] != "Active" else None,
             "intel": p_intel,
             "valuationBridge": bridge,
+            "mathBreakdown": math_breakdown,
             "thesisPpg": round(rec["thesisPpg"] * ros_news_mult, 2),
             "basePpg": rec["basePpg"],
             "weeklySd": rec["weeklySd"],
@@ -882,6 +1014,51 @@ def compute_valuations(
         v["mispricing"] = edge
         v["mispricingPct"] = edge_pct
         v["signal"] = signal
+
+        # Populate plain-English pillar notes now that all 4 pillars (including comps) are finalized
+        dm = v["mathBreakdown"]["dcfModel"]
+        pos_v = v["pos"]
+        if dm["allowZero"]:
+            inc_note = "Season-ending absence leaves 0 expected 2026 ROS games, valuing Redraft cash flow at 0."
+        elif dm["effectiveDynasty"]:
+            inc_note = (
+                f"{dm['horizonYears']}-year discounted PAR ({dm['pvTotal']:.1f} PV pts at "
+                f"{int(round(dm['discountRate'] * 100))}% discount) above {dm['replacementPpg']:.1f} {pos_v} replacement."
+            )
+        else:
+            inc_note = (
+                f"Rest-of-season PAR across {dm['rosExpectedGames']:.1f}/{dm['rosGamesTotal']} expected games "
+                f"above {dm['replacementPpg']:.1f} {pos_v} replacement."
+            )
+        peers_v = v["pillars"]["comps"].get("peers") or []
+        if cmp_val is not None and peers_v:
+            peer_names = ", ".join(p["name"] for p in peers_v[:3])
+            comps_note = f"Similarity-weighted market price of closest {pos_v} lookalikes ({peer_names})."
+        else:
+            comps_note = f"Not enough market-priced {pos_v} peers to anchor a comparable range."
+
+        prec_p = v["pillars"]["precedent"]
+        if prec_p.get("available"):
+            fmt_lbl = f"{'Dynasty' if effective_dynasty else 'Redraft'} {'SF' if effective_sf else '1QB'}"
+            ov_r = prec_p.get("overallRank")
+            pr_r = prec_p.get("positionRank")
+            rank_bit = f" (#{ov_r} overall, {pos_v}{pr_r})" if (ov_r and pr_r) else ""
+            prec_note = f"Live {fmt_lbl} consensus trade value{rank_bit}."
+        else:
+            prec_note = "No live consensus trade quote available; market benchmark falls back to Peer Comps."
+
+        cost_p = v["pillars"]["cost"]
+        nfl_wt_pct = int(round(float(cost_p.get("nflCapitalWeight") or 0.0) * 100))
+        cost_note = (
+            f"Blends {cost_p.get('label') or 'draft pedigree'} ({nfl_wt_pct}% wt) with "
+            f"fantasy replacement cost ({int(cost_p.get('replacementVal') or 0):,})."
+        )
+        v["mathBreakdown"]["pillarNotes"] = {
+            "income": inc_note,
+            "comps": comps_note,
+            "precedent": prec_note,
+            "cost": cost_note,
+        }
 
     ranked = sorted(valuations.values(), key=lambda x: (-x["intrinsicValue"], x["name"]))
     pos_cnt: dict[str, int] = {}

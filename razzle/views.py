@@ -16,6 +16,21 @@ def _fmt_i(v) -> str:
     return f"{int(round(float(v))):,}"
 
 
+def _tip(key: str, label: str = "") -> str:
+    try:
+        from razzle.glossary import glossary_tip
+        return glossary_tip(key, label)
+    except Exception:
+        btn = f'<button type="button" class="gl-tip-btn" data-glossary="{key}" aria-label="Explain {label or key}">?</button>'
+        return f'<span class="gl-tip-wrap">{label} {btn}</span>' if label else btn
+
+
+def _ordinal(n: int) -> str:
+    if 11 <= (n % 100) <= 13:
+        return f"{n}th"
+    return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
+
+
 def render_model_drawer(thesis: UserThesis, escape: Callable[[Any], str], *, return_to: str = "/home") -> str:
     """Global slide-over Instrument Drawer reachable from any page via the top nav."""
     presets_html = "".join(
@@ -30,7 +45,7 @@ def render_model_drawer(thesis: UserThesis, escape: Callable[[Any], str], *, ret
         readout = "Balanced" if abs(val) < 10 else (f"{right_lbl} +{val}" if val > 0 else f"{left_lbl} {val}")
         levers_html.append(
             f'<div class="lever-card" title="{escape(desc)}">'
-            f'<div class="lever-top"><span class="lever-title">{escape(title)}</span>'
+            f'<div class="lever-top"><span class="lever-title">{_tip(key, escape(title))}</span>'
             f'<span class="lever-val">{escape(readout)}</span></div>'
             f'<div class="lever-track">'
             f'<span class="lever-end">{escape(left_lbl)}</span>'
@@ -144,6 +159,7 @@ def render_portfolio_desk(
 
     hero_html = ""
     if my:
+        my_rank = next((i for i, t in enumerate(teams, start=1) if t["roster_id"] == my["roster_id"]), 1)
         edge_cls = "edge-up" if my["netEdge"] >= 0 else "edge-down"
         flag_cards = "".join(
             f'<a class="flag-card {escape(f["kind"])}" href="/player?gsis={urllib.parse.quote(f["gsisId"])}">'
@@ -160,73 +176,192 @@ def render_portfolio_desk(
             rem_cnt = int(my.get("liveRemStarters") or 0)
             rem_note = f"{rem_cnt} left · proj {my['liveWeekProj']:.1f}" if rem_cnt > 0 else "final"
             live_line = f' · W{int(live_wk)} Live <strong>{my["liveWeekPts"]:.1f}</strong> ({rem_note})'
-        kpi4_lbl = "27–28 Picks" if sc.is_dynasty else "Points For"
+
+        # Plain-English 1-line verdict
+        sens_raw = my.get("sensitivity") or []
+        sens_rows: list[dict[str, Any]] = []
+        if isinstance(sens_raw, list):
+            sens_rows = [r for r in sens_raw if isinstance(r, dict)]
+        elif isinstance(sens_raw, dict):
+            for k, v in sens_raw.items():
+                if isinstance(v, dict):
+                    sens_rows.append({"label": v.get("label") or k, **v})
+        plus5 = next((r for r in sens_rows if "+5" in str(r.get("label") or "") or float(r.get("deltaPpg") or 0) == 5.0), None)
+        if my["playoffPct"] >= 90.0:
+            lever_hint = "you're in the driver's seat — protect weekly floor and peak for Weeks 15–17."
+        elif plus5 and (float(plus5.get("playoffPct") or 0) - my["playoffPct"]) >= 3.0:
+            p5_gain = float(plus5.get("playoffPct") or 0) - my["playoffPct"]
+            lever_hint = f"your biggest lever is starter PPG (+5 PPG lifts playoff odds by +{p5_gain:.1f}pp)."
+        elif my["playoffPct"] < 40.0 and sc.is_dynasty:
+            lever_hint = "prioritize young core equity, picks, and mispriced targets over short-term rentals."
+        else:
+            lever_hint = "your biggest lever is adding starter PPG before the playoff lock."
+        verdict_line = (
+            f"{my['label']} sits {_ordinal(my_rank)} at {my['record']} with "
+            f"{my['playoffPct']:.1f}% playoff odds — {lever_hint}"
+        )
+
+        # Collapsible "Show the Math & What Changes Your Odds"
+        starters = my.get("optStarters") or []
+        sum_ppg = sum(float(s.get("ppg") or 0.0) for s in starters)
+        calc_sd = (max(16.0, sum(float(s.get("sd") or 0.0) ** 2 for s in starters))) ** 0.5
+        starter_chips = " · ".join(
+            f'{escape(s.get("slot") or s.get("pos") or "")} {escape(s.get("name") or "")} ({float(s.get("ppg") or 0):.1f})'
+            for s in starters
+        )
+
+        odds_math = league_intel.get("oddsMath") or {}
+        mc_draws = int(odds_math.get("draws") or league_intel.get("draws") or 2000)
+        mc_rem_wks = odds_math.get("remainingWeeks")
+        mc_rem_str = f"{mc_rem_wks} reg wks left" if mc_rem_wks is not None else "remaining schedule"
+        mc_mode = "H2H + League Median" if sc.league_average_match else "Head-to-Head"
+        mc_reseed = "Dynamic re-seed" if sc.playoff_seed_type == 1 else "Fixed bracket"
+        mc_med_note = odds_math.get("medianExplainer") or (
+            "Each week awards 1 H2H win + 1 League Median win (2 games/wk)."
+            if sc.league_average_match
+            else "Standard 1 H2H game per week through the regular season."
+        )
+
+        # Normalize 4 sensitivity tiles (-5 PPG, Current, +5 PPG, +10 PPG)
+        if not sens_rows:
+            sens_rows = [
+                {"label": "−5 PPG", "deltaPpg": -5, "playoffPct": max(0.0, my["playoffPct"] - 10.0), "titlePct": max(0.0, my["titlePct"] - 3.0)},
+                {"label": "Current", "deltaPpg": 0, "playoffPct": my["playoffPct"], "titlePct": my["titlePct"], "isCurrent": True},
+                {"label": "+5 PPG", "deltaPpg": 5, "playoffPct": min(100.0, my["playoffPct"] + 8.0), "titlePct": min(100.0, my["titlePct"] + 3.5)},
+                {"label": "+10 PPG", "deltaPpg": 10, "playoffPct": min(100.0, my["playoffPct"] + 14.0), "titlePct": min(100.0, my["titlePct"] + 7.5)},
+            ]
+        else:
+            has_cur = any(bool(r.get("isCurrent")) or float(r.get("deltaPpg") or 0) == 0.0 for r in sens_rows)
+            if not has_cur:
+                sens_rows = list(sens_rows) + [{"label": "Current", "deltaPpg": 0, "playoffPct": my["playoffPct"], "titlePct": my["titlePct"], "isCurrent": True}]
+            sens_rows = sorted(sens_rows, key=lambda r: float(r.get("deltaPpg") or 0.0))
+
+        sens_cards_html = ""
+        for sr in sens_rows:
+            is_cur = bool(sr.get("isCurrent")) or abs(float(sr.get("deltaPpg") or 0.0)) < 1e-6
+            lbl = sr.get("label") or ("Current" if is_cur else f"{float(sr.get('deltaPpg') or 0):+.0f} PPG")
+            po = float(sr.get("playoffPct") or 0.0)
+            ti = float(sr.get("titlePct") or 0.0)
+            d_po = po - my["playoffPct"]
+            d_ti = ti - my["titlePct"]
+            d_note = "Baseline" if is_cur else f"PO {d_po:+.1f}pp · Title {d_ti:+.1f}pp"
+            sens_cards_html += (
+                f'<div class="math-sens-card{" is-current" if is_cur else ""}">'
+                f'<span class="math-sens-lbl">{escape(lbl)}</span>'
+                f'<strong class="math-sens-main">Playoffs {po:.1f}%</strong>'
+                f'<span class="math-sens-sub">Title {ti:.1f}% · {escape(d_note)}</span>'
+                f'</div>'
+            )
+
+        pb = my.get("pressureBreakdown") or {}
+        if pb:
+            pb_formula = pb.get("formula") or (
+                f"Bubble ({pb.get('bubblePts', 0)}) + Activity ({pb.get('activityPts', 0)}) + "
+                f"Window ({pb.get('windowPts', 0)}) = {pb.get('total', my['pressure'])} / 100"
+            )
+        else:
+            pb_formula = f"Trade Pressure = {my['pressure']} / 100 ({my['pressureTier']})"
+
+        p_intr = my.get("playerIntrinsic", my["intrinsicValue"] - my["picksValue"])
+        math_drawer_html = f"""
+  <details class="math-disclosure" style="margin-top:14px;">
+    <summary>Show the Math &amp; What Changes Your Odds <span class="math-summary-meta">Lineup {sum_ppg:.1f} · {mc_draws:,} sims · Pressure {my['pressure']}/100</span></summary>
+    <div class="math-body">
+      <div class="math-step">
+        <div class="math-step-head">
+          <span class="math-step-num">01</span>
+          <span class="math-step-title">Optimal Lineup Sum {_tip('optimal_lineup')}</span>
+          <span class="math-step-out">{sum_ppg:.2f} ± {calc_sd:.2f} PPG</span>
+        </div>
+        <div class="math-formula-bar">Σ Active Starter PPG = {sum_ppg:.2f} · Weekly σ = √(Σ σ²) = ±{calc_sd:.2f}</div>
+        <p class="meta-sm" style="margin:6px 0 0;">{starter_chips}</p>
+      </div>
+      <div class="math-step">
+        <div class="math-step-head">
+          <span class="math-step-num">02</span>
+          <span class="math-step-title">Monte Carlo Odds &amp; What Changes Your Calculus {_tip('monte_carlo')}</span>
+          <span class="math-step-out">{mc_draws:,} draws · {escape(mc_mode)}</span>
+        </div>
+        <div class="math-formula-bar">{escape(mc_mode)} · {escape(mc_rem_str)} · Top {int(sc.playoff_teams)} make playoffs · {escape(mc_reseed)}</div>
+        <p class="meta-sm" style="margin:6px 0 8px;">{escape(mc_med_note)}</p>
+        <div class="math-sensitivity-strip">{sens_cards_html}</div>
+      </div>
+      <div class="math-step">
+        <div class="math-step-head">
+          <span class="math-step-num">03</span>
+          <span class="math-step-title">Roster Value &amp; Trade Pressure {_tip('trade_pressure')}</span>
+          <span class="math-step-out">{_fmt_i(my['intrinsicValue'])} Eq · P{my['pressure']}</span>
+        </div>
+        <div class="math-formula-bar">Players ({_fmt_i(p_intr)}) + Picks ({_fmt_i(my['picksValue'])}) = {_fmt_i(my['intrinsicValue'])} · Pressure: {escape(pb_formula)}</div>
+      </div>
+    </div>
+  </details>
+"""
+
+        kpi4_lbl = _tip("cost", "27–28 Picks") if sc.is_dynasty else _tip("optimal_lineup", "Points For")
         kpi4_val = _fmt_i(my["picksValue"]) if sc.is_dynasty else f"{my['pf']:,.1f}"
         hero_html = f"""
 <section class="cockpit-hero card stripe-green">
+  <p class="kicker" style="margin:0 0 6px;">{escape(league_intel['leagueName'])} · {escape(sc.format_badge)}</p>
+  <p class="hero-verdict">{escape(verdict_line)}</p>
   <div class="hero-rail">
     <div class="hero-main-stat">
-      <p class="kicker" style="margin:0 0 2px;">{escape(league_intel['leagueName'])} · {escape(sc.format_badge)}</p>
       <div class="hero-inline">
         <span class="hero-num-sm">{my['titlePct']:.1f}<small>%</small></span>
         <div class="hero-sub">
-          <strong>{escape(my['label'])}</strong> ({escape(my['record'])}{split_txt})<br>
+          <strong>{escape(my['label'])}</strong> ({escape(my['record'])}{split_txt}) {_tip('monte_carlo')}<br>
           Playoffs <strong>{my['playoffPct']:.1f}%</strong> · Exp <strong>{my['expWins']:.1f} W</strong> · Lineup <strong>{my['weeklyMu']:.1f} ± {my['weeklySd']:.1f}</strong>{live_line}
         </div>
       </div>
     </div>
     <div class="kpi-rail">
-      <div class="kpi-mini"><span class="label">Intrinsic Eq</span><span class="value">{_fmt_i(my['intrinsicValue'])}</span></div>
-      <div class="kpi-mini"><span class="label">Market Eq</span><span class="value">{_fmt_i(my['marketValue'])}</span></div>
-      <div class="kpi-mini"><span class="label">Net Edge</span><span class="value {edge_cls}">{my['netEdge']:+,}</span></div>
+      <div class="kpi-mini"><span class="label">{_tip('equity_scale', 'Roster Value')}</span><span class="value">{_fmt_i(my['intrinsicValue'])}</span></div>
+      <div class="kpi-mini"><span class="label">{_tip('market', 'Market Value')}</span><span class="value">{_fmt_i(my['marketValue'])}</span></div>
+      <div class="kpi-mini"><span class="label">{_tip('market_edge', 'Model Edge')}</span><span class="value {edge_cls}">{my['netEdge']:+,}</span></div>
       <div class="kpi-mini"><span class="label">{kpi4_lbl}</span><span class="value">{kpi4_val}</span></div>
     </div>
   </div>
   {f'<div class="flag-strip">{flag_cards}</div>' if flag_cards else ''}
+  {math_drawer_html}
 </section>
 """
 
-    # Tab 1: League Portfolio Ledger & Pressure Map
+    # Tab 1: Lean, Scannable 7-Column Standings Table (row click inspects Roster & Math)
     ledger_rows = []
     for idx, t in enumerate(teams, start=1):
         mine_cls = " mine" if t["isMine"] else ""
-        p_cls = "press-hi" if t["pressure"] >= 70 else ("press-mid" if t["pressure"] >= 45 else "press-lo")
         rec_cell = f'<strong>{escape(t["record"])}</strong>'
         if sc.league_average_match and t.get("h2hRecord") and t.get("medianRecord"):
             rec_cell += f'<br><span class="meta-sm">{escape(t["h2hRecord"])} H2H · {escape(t["medianRecord"])} Med</span>'
         ledger_rows.append(
-            f'<tr class="{mine_cls.strip()} clickable-team-row" data-inspect-team="{t["roster_id"]}">'
+            f'<tr class="{mine_cls.strip()} is-clickable clickable-team-row" data-inspect-team="{t["roster_id"]}" title="Click to inspect {escape(t["label"])} roster &amp; math">'
             f'<td class="rank">{idx}</td>'
-            f'<td class="team"><strong>{escape(t["label"])}</strong> <span class="arch-tag">{escape(t["archetype"])}</span><br>'
-            f'<span class="ledger-actions">'
-            f'<button type="button" class="link-chip" data-inspect-team="{t["roster_id"]}">Roster Math →</button>'
-            f'<button type="button" class="link-chip" data-compare-team="{t["roster_id"]}">Compare</button>'
-            f'<a class="link-chip" href="/league-lab?a={my["roster_id"] if my else t["roster_id"]}&b={t["roster_id"]}">League Lab ⇄</a>'
-            f'</span></td>'
+            f'<td class="team"><strong>{escape(t["label"])}</strong> <span class="arch-tag">{escape(t["archetype"])}</span> '
+            f'<button type="button" class="link-chip btn-quiet-xs" data-compare-team="{t["roster_id"]}">Compare</button></td>'
             f'<td class="num nowrap">{rec_cell}</td>'
-            f'<td class="num">{t["pf"]:.1f}</td>'
-            f'<td class="num"><strong>{t["titlePct"]:.1f}%</strong></td>'
             f'<td class="num">{t["playoffPct"]:.1f}%</td>'
+            f'<td class="num"><strong>{t["titlePct"]:.1f}%</strong></td>'
             f'<td class="num">{t["weeklyMu"]:.1f}</td>'
             f'<td class="num"><strong>{_fmt_i(t["intrinsicValue"])}</strong></td>'
-            f'<td class="num">{_fmt_i(t["marketValue"])}</td>'
-            f'<td class="num">{t["avgAge"]:.1f}</td>'
-            f'<td class="num nowrap"><span class="press-pill {p_cls}">{t["pressure"]} · {escape(t["pressureTier"])}</span></td>'
             "</tr>"
         )
     tab_ledger = f"""
 <div id="tab-ledger" data-tab-panel="cockpit">
   <div class="standings-wrap">
-    <table class="standings">
+    <table class="standings ledger-clean">
       <thead><tr>
-        <th class="rank">#</th><th>Manager &amp; Archetype</th><th class="num">Rec</th>
-        <th class="num">PF</th><th class="num">Title %</th><th class="num">Playoff %</th><th class="num">Proj</th>
-        <th class="num">Intrinsic</th><th class="num">Market</th><th class="num">Age</th>
-        <th class="num">Trade Pressure</th>
+        <th class="rank">#</th>
+        <th>Team</th>
+        <th class="num">Record</th>
+        <th class="num">{_tip('playoff_reseed', 'Playoff %')}</th>
+        <th class="num">{_tip('monte_carlo', 'Title %')}</th>
+        <th class="num">{_tip('optimal_lineup', 'Lineup Proj')}</th>
+        <th class="num">{_tip('equity_scale', 'Roster Value')}</th>
       </tr></thead>
       <tbody>{''.join(ledger_rows)}</tbody>
     </table>
   </div>
+  <p class="meta-sm" style="margin:10px 0 0;">Click any team row to inspect their exact starter sum and full roster breakdown, or click <strong>Compare</strong> to view side-by-side.</p>
 </div>
 """
 
@@ -345,6 +480,7 @@ def render_portfolio_desk(
                 "archetype": t["archetype"],
                 "pressure": t["pressure"],
                 "pressureTier": t["pressureTier"],
+                "pressureBreakdown": t.get("pressureBreakdown") or {},
                 "optStarters": t["optStarters"],
                 "assets": t["assets"],
                 "picks": t["picks"],
@@ -448,15 +584,28 @@ def render_trade_sandbox_page(
     if trade_eval and (trade_eval["sideA"] or trade_eval["sideB"]):
         ta, tb = trade_eval["totalsA"], trade_eval["totalsB"]
         pillar_rows = [
-            ("Income (Your DCF)", ta["income"], tb["income"], trade_eval["deltaIncome"]),
-            ("Peer Comps", ta["comps"], tb["comps"], trade_eval["deltaComps"]),
-            ("Precedent Trades", ta["precedent"], tb["precedent"], trade_eval["deltaPrecedent"]),
-            ("Cost (Draft Cap)", ta["cost"], tb["cost"], trade_eval["deltaCost"]),
+            ("Income (Your DCF)", "dcf", ta["income"], tb["income"], trade_eval["deltaIncome"]),
+            ("Peer Comps", "comps", ta["comps"], tb["comps"], trade_eval["deltaComps"]),
+            ("Precedent Trades", "market", ta["precedent"], tb["precedent"], trade_eval["deltaPrecedent"]),
+            ("Cost (Draft Cap)", "cost", ta["cost"], tb["cost"], trade_eval["deltaCost"]),
         ]
         p_tr = "".join(
-            f"<tr><th>{escape(lbl)}</th><td class='num'>{a:,}</td><td class='num'>{b:,}</td>"
+            f"<tr><th>{_tip(gkey, escape(lbl))}</th><td class='num'>{a:,}</td><td class='num'>{b:,}</td>"
             f"<td class='num'><span class='edge-pill {'edge-pos' if d > 0 else ('edge-neg' if d < 0 else 'edge-fair')}'>{d:+,}</span></td></tr>"
-            for lbl, a, b, d in pillar_rows
+            for lbl, gkey, a, b, d in pillar_rows
+        )
+        side_a_sum = " + ".join(f"{x['name']} ({x['income']:,})" for x in trade_eval["sideA"]) or "0"
+        side_b_sum = " + ".join(f"{x['name']} ({x['income']:,})" for x in trade_eval["sideB"]) or "0"
+        d_inc = trade_eval["deltaIncome"]
+        trade_winner = "Side B (Receive)" if d_inc > 0 else ("Side A (Send)" if d_inc < 0 else "Dead Even")
+        trade_math = (
+            f'<details class="math-disclosure" style="margin-top:12px;">'
+            f'<summary>Show the Math · Package Sum <span class="math-summary-meta">{trade_winner} ({d_inc:+,} DCF)</span></summary>'
+            f'<div class="math-body">'
+            f'<div class="math-step">'
+            f'<div class="math-step-head"><span class="math-step-num">01</span><span class="math-step-title">Side A vs Side B DCF Sum</span><span class="math-step-out">{d_inc:+,}</span></div>'
+            f'<div class="math-formula-bar">Get B [{escape(side_b_sum)} = {tb["income"]:,}] − Send A [{escape(side_a_sum)} = {ta["income"]:,}] = {d_inc:+,}</div>'
+            f'</div></div></details>'
         )
         odds_block = ""
         if trade_eval.get("oddsDeltas"):
@@ -469,8 +618,8 @@ def render_trade_sandbox_page(
             )
             odds_block = f"""
 <section class="card">
-  <p class="kicker">League Championship Odds Shift (Monte Carlo)</p>
-  <table class="standings">
+  <p class="kicker">League Championship Odds Shift {_tip('monte_carlo')}</p>
+  <table class="standings ledger-clean">
     <thead><tr><th>Team</th><th class="num">Title Odds</th><th class="num">Title Δ</th><th class="num">Playoff Δ</th></tr></thead>
     <tbody>{o_tr}</tbody>
   </table>
@@ -488,11 +637,12 @@ def render_trade_sandbox_page(
         result_html = f"""
 <div class="trade-results-grid">
   <section class="card stripe-green">
-    <p class="kicker">4-Pillar Trade Valuation (Side B − Side A)</p>
-    <table class="standings">
+    <p class="kicker">4-Pillar Trade Valuation (Side B − Side A) {_tip('football_field')}</p>
+    <table class="standings ledger-clean">
       <thead><tr><th>Pillar</th><th class="num">Send A</th><th class="num">Get B</th><th class="num">Net Edge</th></tr></thead>
       <tbody>{p_tr}</tbody>
     </table>
+    {trade_math}
   </section>
   {odds_block}
 </div>

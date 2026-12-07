@@ -444,6 +444,137 @@ class SynthesisValuationTests(unittest.TestCase):
         verdict_txt = " ".join(v["body"] for v in sim["verdict"])
         self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|powered by)\b", page_html + " " + verdict_txt, re.IGNORECASE))
 
+    def test_glossary_terms_payload_page_and_voice_law(self) -> None:
+        import html
+        from razzle.glossary import GLOSSARY_TERMS, glossary_payload, glossary_tip, render_glossary_page
+
+        required_keys = (
+            "equity_scale", "dcf", "par", "comps", "market", "cost", "market_edge",
+            "football_field", "valuation_bridge", "rb_cliff", "konami_qb", "td_skeptic",
+            "recency_tilt", "ceiling_floor", "vol_vs_eff", "draft_faith", "horizon_tilt",
+            "optimal_lineup", "weekly_sd", "league_median", "monte_carlo", "trade_pressure",
+            "playoff_reseed", "leverage_score", "ros_availability", "age_curve", "consistency_floor",
+        )
+        payload = glossary_payload()
+        self.assertIn("categories", payload)
+        self.assertIn("terms", payload)
+        for k in required_keys:
+            self.assertIn(k, GLOSSARY_TERMS, f"Missing glossary key: {k}")
+            t = GLOSSARY_TERMS[k]
+            for field in ("key", "title", "short", "category", "plain", "why", "formula", "changes", "example"):
+                self.assertTrue(t.get(field), f"Glossary term {k} missing field {field}")
+
+        tip_html = glossary_tip("dcf", "Intrinsic DCF")
+        self.assertIn('data-glossary="dcf"', tip_html)
+        self.assertIn("gl-tip-btn", tip_html)
+
+        page_html = render_glossary_page(lambda x: html.escape(str(x), quote=True))
+        self.assertIn("gl-page", page_html)
+        self.assertIn("gl-search-input", page_html)
+        self.assertIn("math-disclosure", page_html)
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", page_html, re.IGNORECASE))
+
+    def test_player_math_breakdown_parity_and_builder_render(self) -> None:
+        import math
+        import app
+
+        red_sc = compile_sleeper_scoring(
+            {
+                "name": "Redraft 1QB",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "K", "DEF", "BN"],
+            }
+        )
+        red_u = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc)
+
+        for universe, nm in (
+            (self.base, "Bijan Robinson"),
+            (self.base, "Ja'Marr Chase"),
+            (self.base, "Puka Nacua"),
+            (red_u, "Bijan Robinson"),
+            (red_u, "Puka Nacua"),
+        ):
+            row = self._by_name(universe, nm)
+            mb = row.get("mathBreakdown")
+            self.assertIsInstance(mb, dict)
+            for k in ("ppgSteps", "dcfModel", "cashFlows", "pillarNotes"):
+                self.assertIn(k, mb)
+            dm = mb["dcfModel"]
+            cfs = mb["cashFlows"]
+            self.assertTrue(cfs)
+            pv_sum = sum(float(c["pvPar"]) for c in cfs)
+            self.assertAlmostEqual(pv_sum, float(dm["pvTotal"]), delta=1.2)
+
+            # Closed-form formula parity check (within ±1 equity point)
+            if dm.get("allowZero") and float(dm["pvTotal"]) <= 1e-6:
+                rebuilt = 0
+            else:
+                raw = ((max(0.0, float(dm["pvTotal"])) / max(15.0, float(dm["normAnchor"]))) ** 0.88) * 8600.0 * float(dm["posScale"]) * float(dm["factorTilt"]) + float(dm["optionVal"])
+                if raw > 9500.0:
+                    raw = 9500.0 + 2200.0 * (1.0 - math.exp(-(raw - 9500.0) / 3500.0))
+                rebuilt = int(round(max(0.0 if dm.get("allowZero") else 100.0, raw)))
+            self.assertLessEqual(abs(rebuilt - int(dm["finalIntrinsic"])), 1)
+            self.assertEqual(int(dm["finalIntrinsic"]), int(row["intrinsicValue"]))
+
+        # Render full /player page for Bijan Robinson and verify Show-the-Math builder + glossary tips + Voice Law
+        sheet_html = app.page_player({"name": "Bijan Robinson"}, thesis=THESIS_PRESETS["baseline"], val_universe=self.base)
+        self.assertIn("rz-player-math-data", sheet_html)
+        self.assertIn("rz-dcf-builder", sheet_html)
+        self.assertIn("Show the Math", sheet_html)
+        self.assertIn('data-glossary="dcf"', sheet_html)
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", sheet_html, re.IGNORECASE))
+
+    def test_passwordless_connect_home_math_and_pressure_breakdown(self) -> None:
+        import html
+        import app
+        from razzle.views import render_portfolio_desk
+
+        # Passwordless connect screens for /home, /war-room, and /league-lab have zero password inputs
+        conn_home = app.page_connect(next_path="/home", active="home", title="My League", thesis=THESIS_PRESETS["baseline"])
+        conn_war = app.page_connect(next_path="/war-room", active="war", title="War Room", war=True, thesis=THESIS_PRESETS["baseline"])
+        conn_ll = render_league_lab_page(None, self.base, THESIS_PRESETS["baseline"].active_summary(), lambda x: html.escape(str(x), quote=True))
+        for doc in (conn_home, conn_war, conn_ll):
+            self.assertIn("connect-hero-card", doc)
+            self.assertIn("/guest/connect", doc)
+            self.assertIn("leshk12", doc)
+            self.assertIn("gwyontanamobay", doc)
+            self.assertNotIn('type="password"', doc)
+            self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", doc, re.IGNORECASE))
+
+        # Home portfolio desk renders verdict, collapsible Show-the-Math with sensitivity strip, clean 7-col ledger, and pressure formula
+        sc = default_scoring()
+        pb = {"winPct": 0.542, "gamesPlayed": 24, "bubblePts": 38.9, "activityPts": 18.0, "windowPts": 5.0, "total": 62, "formula": "clamp(38.9 bubble + 18.0 activity + 5.0 window, 12..98) = 62/100"}
+        team = {
+            "roster_id": 1, "label": "QB1", "isMine": True, "record": "14-10", "h2hRecord": "7-5", "medianRecord": "7-5",
+            "pf": 1720.5, "titlePct": 16.4, "playoffPct": 83.7, "expWins": 15.8, "weeklyMu": 144.2, "weeklySd": 21.4,
+            "playerIntrinsic": 62000, "playerMarket": 59500, "picksValue": 7400, "intrinsicValue": 69400, "marketValue": 66900,
+            "netEdge": 2500, "posIntrinsic": {"QB": 18000, "RB": 15000, "WR": 22000, "TE": 7000, "PICK": 7400},
+            "avgAge": 25.1, "archetype": "CONTENDER", "pressure": 62, "pressureTier": "Motivated", "pressureBreakdown": pb,
+            "optStarters": [{"slot": "QB", "pos": "QB", "name": "Josh Allen", "ppg": 24.5, "rawPpg": 24.5, "avail": 1.0, "sd": 7.8, "intrinsic": 9500, "gsisId": "00-0034857"}],
+            "assets": [], "picks": [{"label": "2027 Rd 1", "value": 4500}],
+            "sensitivity": [
+                {"deltaPpg": -5, "label": "-5 PPG", "playoffPct": 72.5, "titlePct": 11.2, "isCurrent": False},
+                {"deltaPpg": 0, "label": "Current", "playoffPct": 83.7, "titlePct": 16.4, "isCurrent": True},
+                {"deltaPpg": 5, "label": "+5 PPG", "playoffPct": 91.2, "titlePct": 22.8, "isCurrent": False},
+                {"deltaPpg": 10, "label": "+10 PPG", "playoffPct": 96.4, "titlePct": 30.1, "isCurrent": False},
+            ],
+        }
+        intel = {
+            "leagueId": "test-1", "leagueName": "TheRealNFL", "scoring": sc, "teams": [team], "mine": team,
+            "flags": [], "tradeTargets": [], "precedentTrades": [], "draws": 2000,
+            "oddsMath": {"draws": 2000, "remainingWeeks": 2, "gamesPerWeek": 2, "leagueAverageMatch": False, "playoffTeams": 6, "reseed": True, "liveWeek": 13, "medianExplainer": "Standard H2H."},
+        }
+        desk_html = render_portfolio_desk(intel, THESIS_PRESETS["baseline"], lambda x: html.escape(str(x), quote=True))
+        self.assertIn("hero-verdict", desk_html)
+        self.assertIn("math-disclosure", desk_html)
+        self.assertIn("math-sensitivity-strip", desk_html)
+        self.assertIn("ledger-clean", desk_html)
+        self.assertIn("62/100", desk_html)
+        self.assertIn('data-glossary="equity_scale"', desk_html)
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", desk_html, re.IGNORECASE))
+
 
 if __name__ == "__main__":
     unittest.main()

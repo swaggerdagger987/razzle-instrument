@@ -11,6 +11,15 @@ def _safe_json_for_script(obj: Any) -> str:
     return json.dumps(obj, separators=(",", ":")).replace("</", "<\\/")
 
 
+def _tip(key: str, label: str = "") -> str:
+    try:
+        from razzle.glossary import glossary_tip
+        return glossary_tip(key, label)
+    except Exception:
+        btn = f'<button type="button" class="gl-tip-btn" data-glossary="{key}" aria-label="Explain {label or key}">?</button>'
+        return f'<span class="gl-tip-wrap">{label} {btn}</span>' if label else btn
+
+
 def render_league_lab_page(
     league_intel: dict[str, Any] | None,
     val_universe: dict[str, Any],
@@ -23,29 +32,40 @@ def render_league_lab_page(
     q = query or {}
     if not league_intel or not league_intel.get("teams"):
         return f"""
-<div class="home-layout">
-  <section class="card stripe-orange">
-    <p class="kicker" style="margin:0 0 4px;">League Lab · Scenario Simulator</p>
-    <h2 style="margin:0 0 6px;">Connect a Sleeper League to Move Players Around</h2>
-    <p class="sheet-note" style="margin:0 0 12px;">
-      Simulate multi-team trades, waiver pickups, drops, and lineup swaps across all 12 rosters with real-time Monte Carlo odds
-      and exact slot-by-slot PPG math. Active model: <strong>{escape(' · '.join(thesis_summary))}</strong>.
-    </p>
-    <div class="quick-connect-row">
-      <form method="post" action="/guest/connect">
-        <input type="hidden" name="username" value="leshk12">
-        <input type="hidden" name="next" value="/league-lab">
-        <button type="submit" class="primary">Launch Dynasty Median (leshk12 · TheRealNFL)</button>
-      </form>
-      <form method="post" action="/guest/connect">
-        <input type="hidden" name="username" value="gwyontanamobay">
-        <input type="hidden" name="next" value="/league-lab">
-        <button type="submit" class="btn-export">Launch Redraft 1QB (gwyontanamobay · THE HIREMATH OPEN)</button>
-      </form>
-      <a class="btn-export" href="/login">Connect another Sleeper user →</a>
-    </div>
-  </section>
-</div>
+<section class="connect-hero-card card stripe-orange">
+  <p class="connect-kicker">League Lab · Live Roster &amp; Playoff Simulator</p>
+  <h1 class="connect-title">Connect Your Sleeper League</h1>
+  <p class="connect-sub">
+    Enter your Sleeper username — no account or password required. Move players, picks, and free agents between any rosters
+    and watch Championship % update live. Active model: <strong>{escape(' · '.join(thesis_summary))}</strong>.
+  </p>
+  <form method="post" action="/guest/connect" class="connect-form-row">
+    <input type="hidden" name="next" value="/league-lab">
+    <label for="ll-connect-user" class="sr-only">Sleeper username</label>
+    <input id="ll-connect-user" name="username" type="text" class="connect-input" autocomplete="off"
+           placeholder="Your Sleeper username (e.g. leshk12)" required>
+    <button type="submit" class="primary">Launch League Lab →</button>
+  </form>
+  <div class="connect-divider"><span>or test a live league in 1 click</span></div>
+  <div class="connect-demos">
+    <form method="post" action="/guest/connect">
+      <input type="hidden" name="username" value="leshk12">
+      <input type="hidden" name="next" value="/league-lab">
+      <button type="submit" class="connect-demo-btn">
+        <strong>TheRealNFL</strong>
+        <span>Dynasty Median · leshk12</span>
+      </button>
+    </form>
+    <form method="post" action="/guest/connect">
+      <input type="hidden" name="username" value="gwyontanamobay">
+      <input type="hidden" name="next" value="/league-lab">
+      <button type="submit" class="connect-demo-btn">
+        <strong>THE HIREMATH OPEN</strong>
+        <span>Redraft 1QB · gwyontanamobay</span>
+      </button>
+    </form>
+  </div>
+</section>
 """
 
     sc = league_intel["scoring"]
@@ -136,29 +156,48 @@ def render_league_lab_page(
         ],
     }
 
+    lg_name = str(league_intel.get("leagueName") or "")
+    is_real_nfl = "realnfl" in lg_name.lower()
+    is_hiremath = "hiremath" in lg_name.lower()
+    quick_league_switch = f"""
+      <div class="ll-league-switch" aria-label="Quick switch demo league">
+        <form method="post" action="/guest/connect" style="margin:0;">
+          <input type="hidden" name="username" value="leshk12">
+          <input type="hidden" name="next" value="/league-lab">
+          <button type="submit" class="preset-chip{' on' if is_real_nfl else ''}">TheRealNFL</button>
+        </form>
+        <form method="post" action="/guest/connect" style="margin:0;">
+          <input type="hidden" name="username" value="gwyontanamobay">
+          <input type="hidden" name="next" value="/league-lab">
+          <button type="submit" class="preset-chip{' on' if is_hiremath else ''}">THE HIREMATH OPEN</button>
+        </form>
+      </div>
+"""
+
     return f"""
 <script type="application/json" id="rz-league-lab-state">{_safe_json_for_script(payload)}</script>
 <div class="home-layout" id="rz-league-lab-root">
   <section class="card stripe-orange">
     <div class="desk-head">
       <div>
-        <p class="kicker" style="margin:0;">{escape(league_intel['leagueName'])} · {escape(sc.format_badge)}</p>
-        <h2 style="margin:2px 0 4px;">League Lab · Live Roster &amp; Standings Simulator</h2>
+        <p class="kicker" style="margin:0;">{escape(lg_name)} · {escape(sc.format_badge)}</p>
+        <h2 style="margin:2px 0 4px;">League Lab · Live Roster &amp; Standings Simulator {_tip('monte_carlo')}</h2>
         <p class="sheet-note" style="margin:0;">
           Thesis: <strong>{escape(' · '.join(thesis_summary))}</strong> ·
           <a href="#" data-open-drawer>Tune 8 Levers ⚙</a> ·
-          <a href="/home">← Back to Portfolio Cockpit</a>
+          <a href="/home">← Back to My League</a>
         </p>
       </div>
       <div class="ll-toolbar">
+        {quick_league_switch}
         <span class="ll-status-pill" id="ll-sim-status">Baseline · {int(league_intel.get('draws') or 2000):,} Monte Carlo draws</span>
-        <button type="button" class="btn-export" id="ll-undo-btn" disabled>Undo Move</button>
+        <button type="button" class="btn-export" id="ll-undo-btn" disabled>Undo</button>
         <button type="button" class="btn-export" id="ll-reset-btn" disabled>Reset</button>
       </div>
     </div>
 
     <div class="ll-strip-wrap">
-      <p class="group-label" style="margin:10px 0 6px;">Click Any Team to Inspect or Load Into Side A / Side B (Active Target: <strong id="ll-target-label">Team A</strong>)</p>
+      <p class="group-label" style="margin:10px 0 6px;">Before → After League Impact · Click any team to load into <strong id="ll-target-label">Side A</strong></p>
       <div class="ll-standings-strip" id="ll-standings-strip"></div>
     </div>
   </section>

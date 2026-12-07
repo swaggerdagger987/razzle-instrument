@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Callable
 import urllib.parse
+
+
+def _tip(key: str, label: str = "") -> str:
+    try:
+        from razzle.glossary import glossary_tip
+        return glossary_tip(key, label)
+    except Exception:
+        btn = f'<button type="button" class="gl-tip-btn" data-glossary="{key}" aria-label="Explain {label or key}">?</button>'
+        return f'<span class="gl-tip-wrap">{label} {btn}</span>' if label else btn
+
+
+def _safe_json(obj: Any) -> str:
+    return json.dumps(obj, separators=(",", ":")).replace("</", "<\\/")
 
 from razzle.headshots import headshot_url_for_player, resolve_sleeper_player
 from razzle.player_data import (
@@ -211,11 +225,12 @@ def _fmt_signed_int(value) -> str:
     return f"{n:+,}"
 
 
-def _section(title: str, body: str, note: str = "", *, extra_cls: str = "", block_id: str = "") -> str:
+def _section(title: str, body: str, note: str = "", *, extra_cls: str = "", block_id: str = "", tip_key: str = "") -> str:
     note_html = f'<p class="sheet-note">{note}</p>' if note else ""
     cls = f"sheet-section card {extra_cls}".strip()
     id_attr = f' id="{block_id}"' if block_id else ""
-    return f'<section class="{cls}"{id_attr}><p class="kicker">{title}</p>{note_html}{body}</section>'
+    title_html = f"{title} {_tip(tip_key)}" if tip_key else title
+    return f'<section class="{cls}"{id_attr}><p class="kicker">{title_html}</p>{note_html}{body}</section>'
 
 
 def _disclosure(title: str, subtitle: str, body: str, *, opened: bool = False, extra_cls: str = "") -> str:
@@ -695,7 +710,267 @@ def _render_valuation_bridge(
         bridge_html,
         "Every point from healthy baseline to final equity value reconciles to the exact unit.",
         extra_cls="block-bridge",
+        tip_key="valuation_bridge",
     )
+
+
+def _render_player_math_builder(
+    ctx: PlayerSheetContext,
+    val: dict[str, Any],
+    escape: Callable[[Any], str],
+) -> str:
+    """Collapsible, buildable 'Show the Math · Build This Valuation' interactive DCF workbench."""
+    mb = val.get("mathBreakdown") or {}
+    bridge = val.get("valuationBridge") or {}
+    inc_p = (val.get("pillars") or {}).get("income") or {}
+    cfs = mb.get("cashFlows") or inc_p.get("cashFlows") or []
+    if not cfs:
+        return ""
+
+    ppg_steps = mb.get("ppgSteps") or {}
+    dcf = mb.get("dcfModel") or {}
+    p_notes = mb.get("pillarNotes") or {}
+
+    final_ppg = float(ppg_steps.get("finalPpg") if ppg_steps.get("finalPpg") is not None else (val.get("thesisPpg") or 12.0))
+    base_ppg = float(ppg_steps.get("basePpg") if ppg_steps.get("basePpg") is not None else final_ppg)
+    rep_ppg = float(dcf.get("replacementPpg") if dcf.get("replacementPpg") is not None else 10.0)
+    disc_rate = float(dcf.get("discountRate") if dcf.get("discountRate") is not None else 0.15)
+    disc_pct = int(round(disc_rate * 100))
+    ros_games = float(dcf.get("rosExpectedGames") if dcf.get("rosExpectedGames") is not None else float(bridge.get("rosExpectedGames", 4.0)))
+    horizon = max(1, int(dcf.get("horizonYears") or len(cfs)))
+    final_intr = int(dcf.get("finalIntrinsic") if dcf.get("finalIntrinsic") is not None else (val.get("intrinsicValue") or 0))
+    pv_total = float(dcf.get("pvTotal") if dcf.get("pvTotal") is not None else (inc_p.get("pvPar") or 0.0))
+
+    # Build Step 1 PPG season blend readout
+    season_parts = []
+    for yr_lbl, s_key in (("2026", "season26"), ("2025", "season25"), ("2024", "season24")):
+        sr = ppg_steps.get(s_key)
+        if isinstance(sr, dict) and sr.get("ppg") is not None and float(sr.get("weight") or 0) > 0:
+            season_parts.append(f"{yr_lbl}: {float(sr['ppg']):.1f} PPG ({int(round(float(sr['weight']) * 100))}% wt, {int(sr.get('gp') or 0)} GP)")
+    eng_prior = ppg_steps.get("enginePrior")
+    if isinstance(eng_prior, dict) and eng_prior.get("ppg") is not None and float(eng_prior.get("weight") or 0) > 0:
+        season_parts.append(f"Engine Prior: {float(eng_prior['ppg']):.1f} PPG ({int(round(float(eng_prior['weight']) * 100))}% wt)")
+    blend_str = " + ".join(season_parts) if season_parts else f"Blended baseline: {base_ppg:.1f} PPG"
+
+    adj_bits = []
+    pos_m = float(ppg_steps.get("posMult") or 1.0)
+    if abs(pos_m - 1.0) >= 0.005:
+        adj_bits.append(f"Scoring ×{pos_m:.2f}")
+    td_adj = float(ppg_steps.get("tdAdjPct") or 0.0)
+    if abs(td_adj) >= 0.1:
+        adj_bits.append(f"TD Lever {td_adj:+.1f}%")
+    kon_m = float(ppg_steps.get("konamiMult") or 1.0)
+    if abs(kon_m - 1.0) >= 0.005:
+        adj_bits.append(f"Konami ×{kon_m:.2f}")
+    med_adj = float(ppg_steps.get("medianFloorAdj") or 0.0)
+    if abs(med_adj) >= 0.05:
+        adj_bits.append(f"Median Floor {med_adj:+.2f}")
+    cf_adj = float(ppg_steps.get("ceilingFloorAdj") or 0.0)
+    if abs(cf_adj) >= 0.05:
+        adj_bits.append(f"Ceiling/Floor {cf_adj:+.2f}")
+    tm_m = float(ppg_steps.get("teamMult") or 1.0)
+    if abs(tm_m - 1.0) >= 0.005:
+        adj_bits.append(f"Team Call ×{tm_m:.2f}")
+    nd_m = float(ppg_steps.get("nudgeMult") or 1.0)
+    if abs(nd_m - 1.0) >= 0.005:
+        adj_bits.append(f"Gut Nudge ×{nd_m:.2f}")
+    adj_str = " · ".join(adj_bits) if adj_bits else "Baseline balanced levers (no custom tilt)"
+
+    # Normalize cashFlows for SSR table & JSON payload
+    norm_flows = []
+    ssr_rows = []
+    for r in cfs:
+        proj_p = float(r.get("projPpg") if r.get("projPpg") is not None else (r.get("ppg") or 0.0))
+        rep_r = float(r.get("repPpg") if r.get("repPpg") is not None else rep_ppg)
+        par_pg = float(r.get("parPg") if r.get("parPg") is not None else max(0.0, proj_p - rep_r))
+        gms = float(r.get("games") or 0.0)
+        ann_par = float(r.get("annualPar") if r.get("annualPar") is not None else (r.get("par") or 0.0))
+        df = float(r.get("discFactor") if r.get("discFactor") is not None else (r.get("discountFactor") or 1.0))
+        pv_p = float(r.get("pvPar") or 0.0)
+        age_r = float(r.get("age") or 25.0)
+        lbl_r = str(r.get("label") or r.get("year") or "")
+        age_m = float(r.get("ageMult") if r.get("ageMult") is not None else (r.get("ageFactor") or 1.0))
+        norm_flows.append(
+            {
+                "year": r.get("year"),
+                "label": lbl_r,
+                "age": age_r,
+                "ageMult": age_m,
+                "projPpg": proj_p,
+                "repPpg": rep_r,
+                "parPg": par_pg,
+                "games": gms,
+                "annualPar": ann_par,
+                "discFactor": df,
+                "pvPar": pv_p,
+            }
+        )
+        ssr_rows.append(
+            f"<tr><td>{escape(lbl_r)}</td><td class='num'>{age_r:.1f}</td>"
+            f"<td class='num'>{gms:.1f}</td><td class='num'>{proj_p:.1f}</td>"
+            f"<td class='num'>{par_pg:.1f}</td><td class='num'>{ann_par:.1f}</td>"
+            f"<td class='num'>{df:.3f}</td><td class='num'><strong>{pv_p:.1f}</strong></td></tr>"
+        )
+
+    client_payload = {
+        "ppgSteps": ppg_steps if ppg_steps else {"basePpg": base_ppg, "finalPpg": final_ppg},
+        "dcfModel": {
+            "effectiveDynasty": bool(dcf.get("effectiveDynasty", ctx.val_mode == "dynasty")),
+            "horizonYears": horizon,
+            "discountRate": disc_rate,
+            "replacementPpg": rep_ppg,
+            "durabilityGames": float(dcf.get("durabilityGames") or 15.0),
+            "rosGamesTotal": float(dcf.get("rosGamesTotal") or 4.0),
+            "rosExpectedGames": ros_games,
+            "rosAvailRatio": float(dcf.get("rosAvailRatio") if dcf.get("rosAvailRatio") is not None else (ros_games / 4.0)),
+            "rosNewsPct": float(dcf.get("rosNewsPct") or 0.0),
+            "y1RecoveryPct": float(dcf.get("y1RecoveryPct") or 0.0),
+            "posScale": float(dcf.get("posScale") or 1.0),
+            "factorTilt": float(dcf.get("factorTilt") or val.get("factorTilt") or 1.0),
+            "optionVal": float(dcf.get("optionVal") or 0.0),
+            "normAnchor": float(dcf.get("normAnchor") or (470.0 if ctx.val_mode == "dynasty" else 46.0)),
+            "pvTotal": pv_total,
+            "finalIntrinsic": final_intr,
+            "yearCurve": dcf.get("yearCurve") or [],
+        },
+        "cashFlows": norm_flows,
+    }
+
+    ppg_min = max(1.0, round(final_ppg - 10.0, 2))
+    ppg_max = round(final_ppg + 10.0, 2)
+    rep_min = max(2.0, round(rep_ppg - 6.0, 2))
+    rep_max = round(rep_ppg + 8.0, 2)
+    healthy = int(bridge.get("healthyBase") or final_intr)
+    gut_d = int(bridge.get("gutDelta") or 0)
+    avail_d = int(bridge.get("availabilityDelta") or 0)
+    news_d = int(bridge.get("newsDelta") or 0)
+
+    pillar_note_rows = ""
+    for pk, plbl, gkey in (
+        ("income", "Income (DCF)", "dcf"),
+        ("comps", "Peer Comps", "comps"),
+        ("precedent", "Market Trades", "market"),
+        ("cost", "Draft Cost", "cost"),
+    ):
+        txt = p_notes.get(pk)
+        if txt:
+            pillar_note_rows += f"<li><strong>{_tip(gkey, plbl)}:</strong> {escape(txt)}</li>"
+    pillar_notes_html = f'<ul class="meta-sm" style="margin:8px 0 0;padding-left:18px;">{pillar_note_rows}</ul>' if pillar_note_rows else ""
+
+    return f"""
+<script type="application/json" id="rz-player-math-data">{_safe_json(client_payload)}</script>
+<details class="math-disclosure block-math-builder" id="rz-dcf-builder">
+  <summary>
+    Show the Math · Build This Valuation
+    <span class="math-summary-meta">Interactive DCF · {final_ppg:.1f} PPG → {final_intr:,} Eq</span>
+  </summary>
+  <div class="math-body">
+    <div class="math-step">
+      <div class="math-step-head">
+        <span class="math-step-num">01</span>
+        <span class="math-step-title">Projected PPG Recipe {_tip('par')}</span>
+        <span class="math-step-out">{final_ppg:.2f} PPG</span>
+      </div>
+      <div class="math-formula-bar">{escape(blend_str)} → Base {base_ppg:.2f} → Final {final_ppg:.2f} PPG</div>
+      <p class="meta-sm" style="margin:6px 0 0;">Active adjustments: {escape(adj_str)}.</p>
+    </div>
+
+    <div class="math-step">
+      <div class="math-step-head">
+        <span class="math-step-num">02</span>
+        <span class="math-step-title">Live Buildable DCF Calculator {_tip('dcf')}</span>
+        <span class="math-step-out">Drag any input to rebuild</span>
+      </div>
+      <div class="math-builder-grid">
+        <div class="math-slider-card">
+          <div class="math-slider-top">
+            <label for="mb-ppg">Projected PPG</label>
+            <span class="math-slider-val" id="mb-val-ppg">{final_ppg:.1f} PPG</span>
+          </div>
+          <input type="range" id="mb-ppg" min="{ppg_min:.2f}" max="{ppg_max:.2f}" step="0.1" value="{final_ppg:.2f}">
+          <span class="math-slider-hint">Expected weekly PPR output when healthy</span>
+        </div>
+        <div class="math-slider-card">
+          <div class="math-slider-top">
+            <label for="mb-rep">Replacement PPG {_tip('par')}</label>
+            <span class="math-slider-val" id="mb-val-rep">{rep_ppg:.1f} PPG</span>
+          </div>
+          <input type="range" id="mb-rep" min="{rep_min:.2f}" max="{rep_max:.2f}" step="0.1" value="{rep_ppg:.2f}">
+          <span class="math-slider-hint">Waiver-wire baseline for this position</span>
+        </div>
+        <div class="math-slider-card">
+          <div class="math-slider-top">
+            <label for="mb-disc">Discount Rate {_tip('horizon_tilt')}</label>
+            <span class="math-slider-val" id="mb-val-disc">{disc_pct}%</span>
+          </div>
+          <input type="range" id="mb-disc" min="5" max="35" step="1" value="{disc_pct}">
+          <span class="math-slider-hint">Higher rate favors win-now points</span>
+        </div>
+        <div class="math-slider-card">
+          <div class="math-slider-top">
+            <label for="mb-ros">ROS Games (W14–W17) {_tip('ros_availability')}</label>
+            <span class="math-slider-val" id="mb-val-ros">{ros_games:.1f} / 4</span>
+          </div>
+          <input type="range" id="mb-ros" min="0" max="4" step="0.1" value="{ros_games:.1f}">
+          <span class="math-slider-hint">Expected active games left in 2026</span>
+        </div>
+        <div class="math-slider-card">
+          <div class="math-slider-top">
+            <label for="mb-horizon">Horizon (Years)</label>
+            <span class="math-slider-val" id="mb-val-horizon">{horizon} {'yr (ROS)' if horizon == 1 else 'yrs'}</span>
+          </div>
+          <input type="range" id="mb-horizon" min="1" max="8" step="1" value="{horizon}">
+          <span class="math-slider-hint">1 yr = Redraft ROS · 5–7 yrs = Dynasty</span>
+        </div>
+      </div>
+
+      <div class="math-calc-out">
+        <div class="math-calc-metric">
+          <span class="label">Your Built Value {_tip('equity_scale')}</span>
+          <strong class="value" id="mb-built-val">{final_intr:,}</strong>
+        </div>
+        <div class="math-calc-metric">
+          <span class="label">Razzle Baseline</span>
+          <strong class="value">{final_intr:,}</strong>
+        </div>
+        <div class="math-calc-metric">
+          <span class="label">Total PV(PAR)</span>
+          <strong class="value" id="mb-pv-total">{pv_total:.1f}</strong>
+        </div>
+        <span class="edge-pill edge-fair" id="mb-built-delta">Matches Baseline</span>
+        <button type="button" class="btn-export btn-sm" id="mb-reset">Reset to Model</button>
+      </div>
+
+      <div class="math-formula-bar" id="mb-formula-live">PV(PAR) = {pv_total:.1f} → Equity Value = {final_intr:,}</div>
+
+      <div class="standings-wrap" style="margin-top:10px;">
+        <table class="sheet-table compact">
+          <thead>
+            <tr>
+              <th>Period</th><th class="num">Age</th><th class="num">E[G]</th>
+              <th class="num">Proj PPG</th><th class="num">PAR/G</th><th class="num">Annual PAR</th>
+              <th class="num">Disc</th><th class="num">PV(PAR)</th>
+            </tr>
+          </thead>
+          <tbody id="rz-dcf-calc-tbody">{''.join(ssr_rows)}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="math-step">
+      <div class="math-step-head">
+        <span class="math-step-num">03</span>
+        <span class="math-step-title">Auditable Valuation Bridge &amp; 4-Pillar Summary {_tip('valuation_bridge')}</span>
+        <span class="math-step-out">{final_intr:,} Final</span>
+      </div>
+      <div class="math-formula-bar">
+        Healthy Base ({healthy:,}) + Your Gut ({_fmt_signed_int(gut_d)}) + Availability ({_fmt_signed_int(avail_d)}) + News ({_fmt_signed_int(news_d)}) = {final_intr:,}
+      </div>
+      {pillar_notes_html}
+    </div>
+  </div>
+</details>
+"""
 
 
 def _render_intel_ledger(
@@ -899,7 +1174,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             edge_pill = f'<span class="edge-pill {sig_cls}">{escape(signal or "Intrinsic DCF")}</span>'
         price_html = (
             f'<p class="ticker-price">{_fmt_int(intrinsic)}</p>'
-            f'<p class="ticker-price-label">Intrinsic DCF ({escape(ctx.val_mode.title())}) · {edge_pill}</p>'
+            f'<p class="ticker-price-label">{_tip("dcf", f"Intrinsic DCF ({escape(ctx.val_mode.title())})")} · {edge_pill}</p>'
         )
     else:
         price = eng.get("titleOddsPp")
@@ -957,11 +1232,11 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         draft_bits.append(f'Razzle #{val["intrinsicRank"]} ({pos}{val.get("intrinsicPosRank")})')
 
     key_stats = [
-        ("Market", _fmt_int(market), False),
-        ("Proj PPG", _fmt_num(val.get("thesisPpg") if val else eng.get("proj"), 1), False),
-        ("ROS Games", f"{float(bridge.get('rosExpectedGames', 4.0)):.1f}/4", False),
-        ("Weekly σ", _fmt_num(val.get("weeklySd") if val else eng.get("sd"), 1), True),
-        ("Leverage", f"{val['leverage']['score']} · {val['leverage']['tier']}" if val.get("leverage") else "—", False),
+        ("Market", _fmt_int(market), False, "market"),
+        ("Proj PPG", _fmt_num(val.get("thesisPpg") if val else eng.get("proj"), 1), False, "par"),
+        ("ROS Games", f"{float(bridge.get('rosExpectedGames', 4.0)):.1f}/4", False, "ros_availability"),
+        ("Weekly σ", _fmt_num(val.get("weeklySd") if val else eng.get("sd"), 1), True, "weekly_sd"),
+        ("Leverage", f"{val['leverage']['score']} · {val['leverage']['tier']}" if val.get("leverage") else "—", False, "leverage_score"),
     ]
 
     # Mode Switcher Bar (Tear Sheet | Terminal | Film Room + quick Dynasty/Redraft toggle)
@@ -1014,9 +1289,9 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
       {price_html}
       <div class="ticker-keys">
         {"".join(
-          f'<div class="ticker-key"><span class="label{" keep-case" if kc else ""}">{escape(label)}</span>'
+          f'<div class="ticker-key"><span class="label{" keep-case" if kc else ""}">{_tip(gkey, escape(label))}</span>'
           f'<span class="value">{escape(v)}</span></div>'
-          for label, v, kc in key_stats
+          for label, v, kc, gkey in key_stats
         )}
       </div>
     </div>
@@ -1025,8 +1300,9 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
 </header>
 """
 
-    # 1. Valuation Bridge (Strict Cash-Flow Audit)
+    # 1. Valuation Bridge (Strict Cash-Flow Audit) + Interactive "Show the Math · Build This Valuation"
     bridge_section = _render_valuation_bridge(ctx, val, return_to, escape) if val else ""
+    math_builder_section = _render_player_math_builder(ctx, val, escape) if val else ""
 
     # 2. Football Field + Quick Player Gut Nudge
     ff_section = ""
@@ -1051,6 +1327,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             "Valuation Football Field (4-Pillar CBV Framework)",
             render_football_field_svg(val, escape) + nudge_form,
             extra_cls="block-ff",
+            tip_key="football_field",
         )
 
     # 3. Quantified News, Tweets & Injury Ledger
@@ -1121,9 +1398,9 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         )
         dcf_section = _disclosure(
             "Income Approach — DCF Cash-Flow Schedule",
-            "Show your work · Period-by-period PAR",
+            "Period-by-period PAR",
             dcf_table,
-            opened=True,
+            opened=False,
             extra_cls="block-dcf",
         )
 
@@ -1155,6 +1432,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         + (comp_rows or "<tr><td colspan='4'>No peer comps found.</td></tr>")
         + "</tbody></table>",
         extra_cls="block-comps",
+        tip_key="comps",
     )
 
     # 9. In-League Precedent Trades
@@ -1237,7 +1515,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
 </tbody></table>
 <p class="sheet-note">{escape(lev.get("note") or "")}</p>
 """
-    risk = _section("Risk & empirical leverage", risk_body, extra_cls="block-risk")
+    risk = _section("Risk & empirical leverage", risk_body, extra_cls="block-risk", tip_key="leverage_score")
 
     sched_rows = ""
     eng_up_by_wk = {int(r["week"]): r for r in (det.get("upcoming") or []) if r.get("week") is not None}
@@ -1342,6 +1620,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
 {header}
 <div class="sheet-flow">
   {bridge_section}
+  {math_builder_section}
   {ff_section}
   {intel_section}
   {ripples_section}
