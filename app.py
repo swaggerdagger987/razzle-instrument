@@ -2871,14 +2871,18 @@ def prewarm_caches():
         intel_mod.start_background_poller(600)
         val_u = compute_valuations(sleeper_index=sidx)
         print("MacBook RAM cache warm (all NFL seasons, 2026 W1-13, bios, schedule, intel store, baseline valuations).", flush=True)
-        # Warm top 240 NFL skill headshots on disk in background so phone tear sheets load photos instantly
+        # Warm top NFL skill headshots on disk in background so tear sheets load photos instantly
+        hs_limit = 120 if os.environ.get("RENDER") else 240
         top_players = sorted(
             (val_u.get("players") or {}).values(),
             key=lambda p: (-(p.get("marketValue") or 0), -(p.get("intrinsicValue") or 0)),
-        )[:240]
-        fetched = prefetch_headshots_for_players(top_players, max_workers=8)
+        )[:hs_limit]
+        fetched = prefetch_headshots_for_players(top_players, max_workers=6)
         if fetched:
-            print(f"Prefetched {fetched} new player headshots to local MacBook cache.", flush=True)
+            print(f"Prefetched {fetched} new player headshots to local cache.", flush=True)
+        import gc
+
+        gc.collect()
     except Exception as exc:
         print(f"Prewarm note: {exc}", flush=True)
 
