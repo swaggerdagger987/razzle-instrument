@@ -146,6 +146,78 @@ class SynthesisValuationTests(unittest.TestCase):
         combined = " ".join(n["body"] for n in notes) + " " + " ".join(r["body"] for r in replies)
         self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|powered by)\b", combined, re.IGNORECASE))
 
+    def test_puka_redraft_zero_and_valuation_bridge_reconciles(self) -> None:
+        from razzle import intel as intel_mod
+
+        intel_mod.sync_sleeper_injuries(force_refresh_file=False)
+        red_sc = compile_sleeper_scoring(
+            {
+                "name": "THE HIREMATH OPEN",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "FLEX", "K", "DEF", "BN"],
+            }
+        )
+        red_u = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc)
+        dyn_u = compute_valuations(THESIS_PRESETS["baseline"])
+
+        puka_red = self._by_name(red_u, "Puka Nacua")
+        puka_dyn = self._by_name(dyn_u, "Puka Nacua")
+        # Strict cash-flow reality: Puka on Season-Ending IR is 0 in Redraft, discounted but prime in Dynasty
+        self.assertEqual(puka_red["intrinsicValue"], 0)
+        self.assertGreater(puka_dyn["intrinsicValue"], 6000)
+        self.assertLess(puka_dyn["valuationBridge"]["availabilityDelta"], -300)
+
+        # Exact CPA reconciliation on every core player
+        for row in (puka_red, puka_dyn, self._by_name(red_u, "Ja'Marr Chase"), self._by_name(dyn_u, "Bijan Robinson")):
+            b = row["valuationBridge"]
+            self.assertEqual(
+                b["healthyBase"] + b["gutDelta"] + b["availabilityDelta"] + b["newsDelta"],
+                b["finalIntrinsic"],
+            )
+
+    def test_intel_tweet_ingest_override_and_headshots(self) -> None:
+        from razzle import headshots, intel as intel_mod
+
+        chase = self._by_name(self.base, "Ja'Marr Chase")
+        gid = chase["gsisId"]
+
+        # Local MacBook headshot & Sleeper (name, pos) resolution for 2023+ player Puka Nacua
+        puka_sl = headshots.resolve_sleeper_player(gsis_id="00-0039075", name="Puka Nacua", pos="WR")
+        self.assertIsNotNone(puka_sl)
+        self.assertEqual(puka_sl["sleeper_id"], "9493")
+        img_bytes, ctype = headshots.get_headshot_bytes("00-0039075", name="Puka Nacua", pos="WR", team="LA")
+        self.assertGreater(len(img_bytes), 500)
+        self.assertTrue(ctype.startswith("image/"))
+
+        # Dropping a breaking tweet moves valuation; override + cleanup restores baseline cleanly
+        ev = intel_mod.ingest_manual_intel(
+            gsis_id=gid,
+            text="@AdamSchefter: Ja'Marr Chase promoted to featured WR1 focal point, target share surging",
+            source_handle="@AdamSchefter",
+        )
+        try:
+            boosted = compute_valuations(THESIS_PRESETS["baseline"])
+            chase_b = self._by_name(boosted, "Ja'Marr Chase")
+            self.assertGreater(chase_b["valuationBridge"]["newsDelta"], 0)
+
+            intel_mod.set_player_override(gsis_id=gid, status_override="Season-Ending IR", return_week_override=99, note="Unit test check")
+            red_sc = compile_sleeper_scoring({"name": "Redraft", "total_rosters": 12, "settings": {"type": 0}, "scoring_settings": {"rec": 1.0}, "roster_positions": ["QB", "RB", "WR", "TE", "FLEX"]})
+            ov_u = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc)
+            self.assertEqual(self._by_name(ov_u, "Ja'Marr Chase")["intrinsicValue"], 0)
+        finally:
+            intel_mod.toggle_intel_event(ev["id"], False)
+            intel_mod.set_player_override(gsis_id=gid, clear=True)
+            with intel_mod._LOCK:
+                conn = intel_mod._connect()
+                try:
+                    conn.execute("DELETE FROM intel_events WHERE id = ?", (ev["id"],))
+                    conn.commit()
+                finally:
+                    conn.close()
+            intel_mod.invalidate_intel_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

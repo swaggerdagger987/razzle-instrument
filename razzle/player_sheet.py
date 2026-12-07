@@ -1,10 +1,12 @@
-"""Equity-style player tear sheet: four-pillar Football Field, DCF schedule, charts, and staff desk notes."""
+"""Equity-style 3-mode player tear sheet: Headshots, Valuation Bridge, Quantified Intel Ledger, and 4-Pillar CBV."""
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 import urllib.parse
 
+from razzle.headshots import headshot_url_for_player, resolve_sleeper_player
 from razzle.player_data import (
     PlayerSheetContext,
     career_for_gsis,
@@ -36,16 +38,39 @@ def build_nfl_skill_context(
     sleeper_rec: dict | None = None,
     league_snapshot: dict | None = None,
     sleeper_index: dict | None = None,
+    intel_summary: dict[str, Any] | None = None,
+    team_ripples: list[dict[str, Any]] | None = None,
+    poller_status: dict[str, Any] | None = None,
+    val_mode: str = "dynasty",
+    view_mode: str = "sheet",
     load_pack: Callable[[int], dict | None],
     catalog_years: set[int],
     week_pack_loader: Callable[[int], dict | None],
 ) -> PlayerSheetContext:
     meta_all = load_player_meta()
     bio = dict(meta_all.get(gsis) or {})
+    eff_name = name or (season_player or {}).get("name") or bio.get("name") or gsis
+    eff_pos = pos or (season_player or {}).get("pos") or bio.get("pos") or ""
+    eff_team = (team or (season_player or {}).get("team") or bio.get("team") or "").upper()
+
+    # Unified Sleeper fallback (fixes blank gsis_id for 2023+ rookies like Puka Nacua)
+    sl_resolved = resolve_sleeper_player(gsis_id=gsis, name=eff_name, pos=eff_pos, sleeper_id=sleeper_id)
+    eff_sleeper_id = sleeper_id or (sl_resolved.get("sleeper_id") if sl_resolved else "") or str((valuation or {}).get("sleeperId") or "")
+    jersey = ""
+    if sl_resolved and sl_resolved.get("number") not in (None, ""):
+        jersey = str(sl_resolved["number"])
+    elif valuation and valuation.get("jerseyNumber") not in (None, ""):
+        jersey = str(valuation["jerseyNumber"])
+
     if sleeper_rec:
         for key in ("injury_status", "status"):
             if sleeper_rec.get(key):
                 bio[key] = sleeper_rec[key]
+    elif sl_resolved:
+        for key in ("injury_status", "status", "injury_body_part", "injury_notes"):
+            if sl_resolved.get(key):
+                bio[key] = sl_resolved[key]
+
     detail_all = load_engine_details()
     detail = detail_all.get(gsis)
     notes = []
@@ -54,11 +79,9 @@ def build_nfl_skill_context(
 
     career = career_for_gsis(gsis, catalog_years, load_pack)
     game_log = game_log_for_gsis(gsis, season, week_pack_loader)
-    latest_played = max((int(r["week"]) for r in game_log), default=0)
-    proj_week = min(17, latest_played + 1) if latest_played > 0 else (detail.get("breakdown", {}).get("week") if detail else 14)
+    proj_week = 14
 
-    # Pull real remaining schedule for this player's team (proj_week..17)
-    eff_team = (team or (season_player or {}).get("team") or bio.get("team") or "").upper()
+    # Pull real remaining schedule for this player's team (W14..W17)
     sched_rows = [
         r for r in load_nfl_schedule(season)
         if str(r.get("team") or "").upper() == eff_team and int(r.get("week") or 0) >= proj_week
@@ -68,6 +91,7 @@ def build_nfl_skill_context(
 
     live_ppg = float(valuation["thesisPpg"]) if valuation and valuation.get("thesisPpg") is not None else None
     live_sd = float(valuation["weeklySd"]) if valuation and valuation.get("weeklySd") is not None else None
+    wk_probs = (intel_summary or {}).get("weekPlayProbs") or ((valuation or {}).get("intel") or {}).get("weekPlayProbs") or {}
     weekly_chart = weekly_actuals_chart(
         game_log,
         (detail or {}).get("weekly"),
@@ -75,6 +99,7 @@ def build_nfl_skill_context(
         live_ppg=live_ppg,
         live_sd=live_sd,
         upcoming_weeks=upcoming_weeks,
+        week_play_probs=wk_probs,
     )
     season_chart = [{"year": r["year"], "ppr": r.get("ppr"), "gp": r.get("gp")} for r in career]
     bio["__proj_week__"] = proj_week
@@ -85,7 +110,7 @@ def build_nfl_skill_context(
         comps = valuation["pillars"]["comps"]["peers"]
     elif engine_summary and gsis:
         full = engine_summary.get("__full_index__") or {}
-        comps = engine_comps(gsis, pos, {}, full)
+        comps = engine_comps(gsis, eff_pos, {}, full)
 
     owners = []
     league_name = ""
@@ -93,14 +118,14 @@ def build_nfl_skill_context(
         league_name = str(((league_snapshot.get("league") or {}).get("name")) or "")
         from razzle.market import norm_name
 
-        want_norm = norm_name(name or (season_player or {}).get("name") or "")
+        want_norm = norm_name(eff_name)
         for team_row in league_snapshot.get("teams") or []:
             label = team_row.get("label") or ""
             matched = False
             for key in ("starters", "bench"):
                 for entry in team_row.get(key) or []:
                     pid, ename = entry if isinstance(entry, tuple) else (None, str(entry))
-                    if sleeper_id and pid and str(pid) == str(sleeper_id):
+                    if eff_sleeper_id and pid and str(pid) == str(eff_sleeper_id):
                         matched = True
                         break
                     if gsis and pid and sleeper_index:
@@ -118,13 +143,18 @@ def build_nfl_skill_context(
     if league_name:
         bio["__league_name__"] = league_name
 
+    headshot_url = (valuation or {}).get("headshotUrl") or headshot_url_for_player(
+        gsis, sleeper_id=eff_sleeper_id, name=eff_name, pos=eff_pos, team=eff_team
+    )
+    clean_view = view_mode if view_mode in ("sheet", "terminal", "film") else "sheet"
+
     return PlayerSheetContext(
         kind="nfl_skill",
-        name=name or (season_player or {}).get("name") or gsis,
-        pos=pos or (season_player or {}).get("pos") or "",
-        team=team or (season_player or {}).get("team") or bio.get("team") or "",
+        name=eff_name,
+        pos=eff_pos,
+        team=eff_team,
         gsis_id=gsis,
-        sleeper_id=sleeper_id,
+        sleeper_id=eff_sleeper_id,
         season=season,
         bio=bio,
         engine_summary=engine_summary if engine_summary and "titleOddsPp" in engine_summary else None,
@@ -141,6 +171,13 @@ def build_nfl_skill_context(
         staff_notes=staff_notes or [],
         active_nudge_pct=active_nudge_pct,
         thesis_summary=thesis_summary or [],
+        headshot_url=headshot_url,
+        jersey_number=jersey,
+        val_mode=val_mode or "dynasty",
+        view_mode=clean_view,
+        intel_summary=intel_summary or ((valuation or {}).get("intel") or {}),
+        team_ripples=team_ripples or [],
+        poller_status=poller_status or {},
         source_url=source,
         notes=notes,
     )
@@ -165,17 +202,28 @@ def _fmt_int(value, prefix="", suffix=""):
         return str(value)
 
 
-def _section(title: str, body: str, note: str = "", *, extra_cls: str = "") -> str:
+def _fmt_signed_int(value) -> str:
+    if value is None:
+        return "—"
+    n = int(round(float(value)))
+    if n == 0:
+        return "0"
+    return f"{n:+,}"
+
+
+def _section(title: str, body: str, note: str = "", *, extra_cls: str = "", block_id: str = "") -> str:
     note_html = f'<p class="sheet-note">{note}</p>' if note else ""
     cls = f"sheet-section card {extra_cls}".strip()
-    return f'<section class="{cls}"><p class="kicker">{title}</p>{note_html}{body}</section>'
+    id_attr = f' id="{block_id}"' if block_id else ""
+    return f'<section class="{cls}"{id_attr}><p class="kicker">{title}</p>{note_html}{body}</section>'
 
 
-def _disclosure(title: str, subtitle: str, body: str, *, opened: bool = False) -> str:
+def _disclosure(title: str, subtitle: str, body: str, *, opened: bool = False, extra_cls: str = "") -> str:
     open_attr = " open" if opened else ""
     sub_html = f'<span class="disc-sub">{subtitle}</span>' if subtitle else ""
+    cls = f"sheet-section card sheet-disclosure {extra_cls}".strip()
     return (
-        f'<details class="sheet-section card sheet-disclosure"{open_attr}>'
+        f'<details class="{cls}"{open_attr}>'
         f'<summary class="disc-summary"><span class="kicker">{title}</span>{sub_html}</summary>'
         f'<div class="disc-body">{body}</div>'
         "</details>"
@@ -200,7 +248,7 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
     if not all_nums:
         return '<p class="sheet-empty">Valuation pillars unavailable for this player.</p>'
 
-    x_max = max(10000.0, max(all_nums) * 1.12)
+    x_max = max(2000.0, max(all_nums) * 1.12)
     x_max = math.ceil(x_max / 1000.0) * 1000.0 if x_max > 1000 else 2000.0
     width, height = 700, 224
     pad_l, pad_r, pad_t, pad_b = 172, 34, 38, 32
@@ -209,7 +257,6 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
     def x_pos(v: float) -> float:
         return pad_l + inner_w * max(0.0, min(1.0, float(v) / x_max))
 
-    # Grid ticks
     step = 2000 if x_max >= 8000 else 1000
     grid_svg = []
     tick_val = 0
@@ -227,7 +274,6 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
         )
         tick_val += step
 
-    # Market reference vertical line
     ref_svg = ""
     mkt_mid = prec.get("mid")
     if mkt_mid is not None:
@@ -240,7 +286,6 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
             f'MKT {int(mkt_mid):,}</text>'
         )
 
-    # Four horizontal Football Field bars
     row_h = 37
     bar_h = 20
     bars_svg = []
@@ -310,13 +355,66 @@ def render_football_field_svg(val: dict[str, Any], escape: Callable[[Any], str],
     )
 
 
-import math
+def _svg_radar_chart(radar: dict[str, int], name: str, escape: Callable[[Any], str]) -> str:
+    """Compact 6-axis positional percentile spider chart for Film Room & Scouting Dossier."""
+    if not radar:
+        return '<p class="sheet-empty">Percentile profile unavailable.</p>'
+    axes = [
+        ("Production", int(radar.get("production", 50))),
+        ("Volume", int(radar.get("volume", 50))),
+        ("Efficiency", int(radar.get("efficiency", 50))),
+        ("Floor", int(radar.get("consistency", 50))),
+        ("Age Runway", int(radar.get("ageRunway", 50))),
+        ("Draft Cap", int(radar.get("draftCapital", 50))),
+    ]
+    cx, cy, r = 150.0, 126.0, 82.0
+    rings = ""
+    for frac in (0.33, 0.66, 1.0):
+        pts = []
+        for i in range(6):
+            ang = -math.pi / 2 + i * (2 * math.pi / 6)
+            pts.append(f"{cx + r * frac * math.cos(ang):.1f},{cy + r * frac * math.sin(ang):.1f}")
+        rings += f'<polygon points="{" ".join(pts)}" fill="none" stroke="#c4b5a5" stroke-width="1" stroke-dasharray="3 3"/>'
+
+    spokes = ""
+    labels = ""
+    poly = []
+    dots = ""
+    for i, (lbl, pct) in enumerate(axes):
+        ang = -math.pi / 2 + i * (2 * math.pi / 6)
+        x_end = cx + r * math.cos(ang)
+        y_end = cy + r * math.sin(ang)
+        spokes += f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{x_end:.1f}" y2="{y_end:.1f}" stroke="#c4b5a5" stroke-width="1"/>'
+        frac = max(0.08, min(1.0, pct / 100.0))
+        px = cx + r * frac * math.cos(ang)
+        py = cy + r * frac * math.sin(ang)
+        poly.append(f"{px:.1f},{py:.1f}")
+        dots += f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="#d97757" stroke="#2d1f14" stroke-width="1.6"/>'
+        lx = cx + (r + 22) * math.cos(ang)
+        ly = cy + (r + 18) * math.sin(ang) + 4
+        anchor = "middle" if abs(math.cos(ang)) < 0.25 else ("start" if math.cos(ang) > 0 else "end")
+        labels += (
+            f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" '
+            f'font-family="Space Mono, monospace" font-size="10" font-weight="700" fill="#2d1f14">'
+            f'{escape(lbl)} P{pct}</text>'
+        )
+
+    return (
+        '<div class="chart-wrap radar-mini-wrap">'
+        '<svg viewBox="0 0 300 250" class="tear-chart radar-mini-svg" role="img" '
+        f'aria-label="{escape(name)} 6-axis percentile radar">'
+        '<rect x="0" y="0" width="300" height="250" fill="#f7efe5" rx="8"/>'
+        f'{rings}{spokes}'
+        f'<polygon points="{" ".join(poly)}" fill="#d97757" fill-opacity="0.28" stroke="#d97757" stroke-width="2.4"/>'
+        f'{dots}{labels}'
+        '</svg></div>'
+    )
 
 
 def _svg_weekly_chart(points: list[dict], proj_week: int) -> str:
     if not points:
         return '<p class="sheet-empty">No weekly game log in nflverse for this season yet.</p>'
-    width, height = 640, 230
+    width, height = 640, 232
     pad_l, pad_r, pad_t, pad_b = 44, 18, 28, 36
     vals = []
     for p in points:
@@ -328,10 +426,8 @@ def _svg_weekly_chart(points: list[dict], proj_week: int) -> str:
             vals.append(float(p["proj"]) + float(p["sd"]))
     if not vals:
         return '<p class="sheet-empty">Chart needs at least one scored week.</p>'
-    y_min = max(0.0, min(vals) - 2.0)
-    y_max = max(vals) + 2.5
-    if y_max <= y_min:
-        y_max = y_min + 10.0
+    y_min = 0.0
+    y_max = max(max(vals) + 2.5, 14.0)
 
     def x_pos(i: int, n: int) -> float:
         inner = width - pad_l - pad_r
@@ -343,11 +439,14 @@ def _svg_weekly_chart(points: list[dict], proj_week: int) -> str:
 
     n = len(points)
     band_parts = []
+    dnp_parts = []
     line_proj = []
-    line_act = []
+    act_segments: list[list[str]] = []
+    cur_seg: list[str] = []
     dots = []
     proj_dots = []
     grid = []
+
     for frac in (0.0, 0.33, 0.66, 1.0):
         yv = y_min + frac * (y_max - y_min)
         gy = y_pos(yv)
@@ -359,28 +458,57 @@ def _svg_weekly_chart(points: list[dict], proj_week: int) -> str:
 
     for i, p in enumerate(points):
         x = x_pos(i, n)
-        if p.get("proj") is not None and p.get("sd") is not None:
-            floor = max(0.0, float(p["proj"]) - float(p["sd"]))
-            ceil = float(p["proj"]) + float(p["sd"])
-            y_top = y_pos(ceil)
-            y_bot = y_pos(floor)
-            band_h = max(2.0, y_bot - y_top)
-            band_parts.append(
-                f'<rect x="{x - 7:.1f}" y="{y_top:.1f}" width="14" height="{band_h:.1f}" '
-                'rx="3" class="chart-band" opacity="0.28"/>'
+        if p.get("dnp"):
+            if cur_seg:
+                act_segments.append(cur_seg)
+                cur_seg = []
+            dnp_parts.append(
+                f'<rect x="{x - 9:.1f}" y="{pad_t}" width="18" height="{height - pad_b - pad_t:.1f}" '
+                'fill="#b63d2d" opacity="0.09" rx="3"/>'
+                f'<text x="{x:.1f}" y="{height - pad_b - 6:.1f}" text-anchor="middle" '
+                'font-family="Space Mono, monospace" font-size="8" font-weight="700" fill="#a23b2c">DNP</text>'
             )
-        if p.get("proj") is not None:
-            py = y_pos(float(p["proj"]))
-            line_proj.append(f"{x:.1f},{py:.1f}")
-            if p.get("actual") is None:
-                proj_dots.append(f'<circle cx="{x:.1f}" cy="{py:.1f}" r="3.5" fill="#d97757" stroke="#2d1f14" stroke-width="1.5"/>')
+            continue
+
+        if p.get("forecast"):
+            if cur_seg:
+                act_segments.append(cur_seg)
+                cur_seg = []
+            if float(p.get("playProb", 1.0)) <= 0.01:
+                dnp_parts.append(
+                    f'<rect x="{x - 9:.1f}" y="{pad_t}" width="18" height="{height - pad_b - pad_t:.1f}" '
+                    'fill="#b63d2d" opacity="0.16" rx="3"/>'
+                    f'<text x="{x:.1f}" y="{height - pad_b - 6:.1f}" text-anchor="middle" '
+                    'font-family="Space Mono, monospace" font-size="8" font-weight="700" fill="#a23b2c">OUT</text>'
+                )
+            elif p.get("proj") is not None and p.get("sd") is not None:
+                floor = max(0.0, float(p["proj"]) - float(p["sd"]))
+                ceil = float(p["proj"]) + float(p["sd"])
+                y_top = y_pos(ceil)
+                y_bot = y_pos(floor)
+                band_h = max(2.0, y_bot - y_top)
+                band_parts.append(
+                    f'<rect x="{x - 7:.1f}" y="{y_top:.1f}" width="14" height="{band_h:.1f}" '
+                    'rx="3" class="chart-band" opacity="0.28"/>'
+                )
+                py = y_pos(float(p["proj"]))
+                line_proj.append(f"{x:.1f},{py:.1f}")
+                proj_dots.append(f'<circle cx="{x:.1f}" cy="{py:.1f}" r="3.8" fill="#d97757" stroke="#2d1f14" stroke-width="1.5"/>')
+            continue
+
         if p.get("actual") is not None:
             ay = y_pos(float(p["actual"]))
-            line_act.append(f"{x:.1f},{ay:.1f}")
+            cur_seg.append(f"{x:.1f},{ay:.1f}")
             dots.append(f'<circle cx="{x:.1f}" cy="{ay:.1f}" r="4.5" class="chart-dot-actual"/>')
 
-    proj_path = f'<polyline points="{" ".join(line_proj)}" class="chart-line-proj" fill="none"/>' if line_proj else ""
-    act_path = f'<polyline points="{" ".join(line_act)}" class="chart-line-actual" fill="none"/>' if line_act else ""
+    if cur_seg:
+        act_segments.append(cur_seg)
+
+    proj_path = f'<polyline points="{" ".join(line_proj)}" class="chart-line-proj" fill="none"/>' if len(line_proj) >= 2 else ""
+    act_paths = "".join(
+        f'<polyline points="{" ".join(seg)}" class="chart-line-actual" fill="none"/>'
+        for seg in act_segments if len(seg) >= 2
+    )
     ticks = ""
     for i, p in enumerate(points):
         if n > 10 and i % 2 != 0 and i != n - 1:
@@ -391,11 +519,11 @@ def _svg_weekly_chart(points: list[dict], proj_week: int) -> str:
         f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{height - pad_b}" stroke="#2d1f14" stroke-width="2"/>'
         f'<line x1="{pad_l}" y1="{height - pad_b}" x2="{width - pad_r}" y2="{height - pad_b}" stroke="#2d1f14" stroke-width="2"/>'
     )
-    forecast = f'<text x="{pad_l}" y="18" class="chart-annotation">Solid = actual PPR · Dashed orange = engine forecast &amp; ±1σ band (W{proj_week}–W17)</text>'
+    forecast = f'<text x="{pad_l}" y="18" class="chart-annotation">Solid = W1–13 actuals · Shaded red = DNP/OUT · Orange = W{proj_week}–W17 forecast ±1σ</text>'
     return (
         f'<div class="chart-wrap"><svg viewBox="0 0 {width} {height}" class="tear-chart" role="img" '
         f'aria-label="Weekly fantasy points vs engine projection">'
-        f"{forecast}{''.join(grid)}{axes}{''.join(band_parts)}{proj_path}{act_path}{''.join(proj_dots)}{''.join(dots)}{ticks}"
+        f"{forecast}{''.join(grid)}{''.join(dnp_parts)}{axes}{''.join(band_parts)}{proj_path}{act_paths}{''.join(proj_dots)}{''.join(dots)}{ticks}"
         f"</svg><p class=\"chart-watermark\">razzle.lol</p></div>"
     )
 
@@ -434,6 +562,311 @@ def _svg_season_chart(rows: list[dict]) -> str:
     )
 
 
+def _agent_icon(agent: str) -> str:
+    return {
+        "Dr. Dolphin": "🐬",
+        "Octo": "🐙",
+        "Hawkeye": "🎯",
+        "Atlas": "📚",
+        "Bones": "🦴",
+        "Razzle": "🐯",
+    }.get(agent, "📋")
+
+
+def _render_valuation_bridge(
+    ctx: PlayerSheetContext,
+    val: dict[str, Any],
+    return_to: str,
+    escape: Callable[[Any], str],
+) -> str:
+    bridge = val.get("valuationBridge") or {}
+    if not bridge:
+        return ""
+    healthy = int(bridge.get("healthyBase") or 0)
+    gut_d = int(bridge.get("gutDelta") or 0)
+    avail_d = int(bridge.get("availabilityDelta") or 0)
+    news_d = int(bridge.get("newsDelta") or 0)
+    final_v = int(bridge.get("finalIntrinsic") or 0)
+    market_v = val.get("marketValue")
+    mode_lbl = "Redraft ROS (W14–W17)" if ctx.val_mode == "redraft" else "Dynasty (2026 ROS + 2027–2030)"
+
+    def _dcls(n: int) -> str:
+        return "delta-pos" if n > 0 else ("delta-neg" if n < 0 else "delta-flat")
+
+    avail_sub = bridge.get("returnLabel") or "Active · 4/4 ROS games"
+    if float(bridge.get("year1RecoveryPct") or 0.0) < 0 and ctx.val_mode == "dynasty":
+        avail_sub += f" · {bridge['year1RecoveryPct']:+.1f}% 2027 recovery"
+    news_sub = f"{bridge.get('rosPpgDeltaPct', 0.0):+.1f}% ROS PPG from active intel" if abs(float(bridge.get("rosPpgDeltaPct") or 0.0)) > 0.01 else "No active role/scheme delta"
+    gut_sub = f"Player nudge {ctx.active_nudge_pct:+.0f}%" if abs(ctx.active_nudge_pct) > 0.1 else "Baseline (0% nudge)"
+
+    ov = (ctx.intel_summary or {}).get("override") or {}
+    ov_status = str(ov.get("status_override") or "")
+    ov_ret = ov.get("return_week_override")
+    ov_ppg = "" if ov.get("ros_ppg_delta_pct") is None else str(ov.get("ros_ppg_delta_pct"))
+    ov_rec = "" if ov.get("year1_recovery_pct") is None else str(ov.get("year1_recovery_pct"))
+    ov_note = str(ov.get("note") or "")
+    ov_badge = '<span class="intel-pill pill-warn">GM Override Active</span>' if bridge.get("hasOverride") else ""
+
+    status_opts = "".join(
+        f'<option value="{escape(opt)}"{" selected" if ov_status == opt else ""}>{escape(lbl)}</option>'
+        for opt, lbl in (
+            ("", "Auto (Live Feeds)"),
+            ("Active", "Active (Healthy)"),
+            ("Questionable", "Questionable"),
+            ("Doubtful", "Doubtful"),
+            ("Out", "Out (This Week)"),
+            ("IR", "IR (Short-Term)"),
+            ("Season-Ending IR", "Season-Ending IR (Out for 2026)"),
+        )
+    )
+    ret_opts = "".join(
+        f'<option value="{val_opt}"{" selected" if str(ov_ret if ov_ret is not None else "") == val_opt else ""}>{lbl}</option>'
+        for val_opt, lbl in (
+            ("", "Auto"),
+            ("14", "Week 14 (Now)"),
+            ("15", "Week 15"),
+            ("16", "Week 16"),
+            ("17", "Week 17"),
+            ("99", "Out for 2026 (2027 Return)"),
+        )
+    )
+
+    bridge_html = f"""
+<div class="bridge-grid">
+  <div class="bridge-step">
+    <span class="bridge-lbl">Healthy Base</span>
+    <strong class="bridge-val">{healthy:,}</strong>
+    <span class="bridge-sub">{escape(mode_lbl)}</span>
+  </div>
+  <div class="bridge-arrow">→</div>
+  <div class="bridge-step">
+    <span class="bridge-lbl">Availability / Injury</span>
+    <strong class="bridge-val {_dcls(avail_d)}">{_fmt_signed_int(avail_d)}</strong>
+    <span class="bridge-sub">{escape(avail_sub)}</span>
+  </div>
+  <div class="bridge-arrow">→</div>
+  <div class="bridge-step">
+    <span class="bridge-lbl">News &amp; Role Intel</span>
+    <strong class="bridge-val {_dcls(news_d)}">{_fmt_signed_int(news_d)}</strong>
+    <span class="bridge-sub">{escape(news_sub)}</span>
+  </div>
+  <div class="bridge-arrow">→</div>
+  <div class="bridge-step">
+    <span class="bridge-lbl">Your Gut</span>
+    <strong class="bridge-val {_dcls(gut_d)}">{_fmt_signed_int(gut_d)}</strong>
+    <span class="bridge-sub">{escape(gut_sub)}</span>
+  </div>
+  <div class="bridge-arrow">=</div>
+  <div class="bridge-step bridge-final">
+    <span class="bridge-lbl">Final Intrinsic</span>
+    <strong class="bridge-val">{final_v:,}</strong>
+    <span class="bridge-sub">Market: {_fmt_int(market_v)}</span>
+  </div>
+</div>
+<details class="override-drawer"{' open' if bridge.get('hasOverride') else ''}>
+  <summary class="override-summary">Override Dr. Dolphin / Return Timeline {ov_badge}</summary>
+  <form method="post" action="/api/intel/override" class="override-form">
+    <input type="hidden" name="gsis_id" value="{escape(ctx.gsis_id)}">
+    <input type="hidden" name="return_to" value="{escape(return_to)}">
+    <label>Status
+      <select name="status_override">{status_opts}</select>
+    </label>
+    <label>Expected Return
+      <select name="return_week_override">{ret_opts}</select>
+    </label>
+    <label>ROS PPG %
+      <input type="number" name="ros_ppg_delta_pct" step="1" min="-45" max="35" placeholder="Auto" value="{escape(ov_ppg)}">
+    </label>
+    <label>2027 Recovery %
+      <input type="number" name="year1_recovery_pct" step="1" min="-25" max="0" placeholder="Auto" value="{escape(ov_rec)}">
+    </label>
+    <label class="span-2">Desk Note
+      <input type="text" name="note" placeholder="e.g. Coach confirmed done until 2027 camp" value="{escape(ov_note)}">
+    </label>
+    <div class="override-actions">
+      <button type="submit" class="primary btn-sm">Save Override to MacBook</button>
+      <button type="submit" name="clear" value="1" class="btn-export btn-sm">Reset to Live Feeds</button>
+    </div>
+  </form>
+</details>
+"""
+    return _section(
+        "Valuation Bridge — Strict Cash-Flow Audit",
+        bridge_html,
+        "Every point from healthy baseline to final equity value reconciles to the exact unit.",
+        extra_cls="block-bridge",
+    )
+
+
+def _render_intel_ledger(
+    ctx: PlayerSheetContext,
+    return_to: str,
+    escape: Callable[[Any], str],
+) -> str:
+    intel = ctx.intel_summary or {}
+    events = intel.get("events") or []
+    poller = ctx.poller_status or {}
+    sources = poller.get("sources") or {}
+    x_cfg = bool(poller.get("xConfigured"))
+    x_handles = poller.get("xHandles") or []
+
+    # 1-Click Drop Tweet / Breaking News Form
+    drop_form = f"""
+<form method="post" action="/api/intel/ingest" class="intel-drop-form">
+  <input type="hidden" name="gsis_id" value="{escape(ctx.gsis_id)}">
+  <input type="hidden" name="return_to" value="{escape(return_to)}">
+  <div class="intel-drop-row">
+    <textarea name="text" rows="2" required placeholder="Paste a breaking tweet, injury update, or beat report on {escape(ctx.name)} (e.g. '@AdamSchefter: Placed on season-ending IR' or 'Promoted to lead WR1 role, target share surging')..."></textarea>
+  </div>
+  <div class="intel-drop-controls">
+    <input type="text" name="source_handle" placeholder="@AdamSchefter / Beat writer" class="inp-sm">
+    <select name="status_hint" class="inp-sm" title="Optional status tag">
+      <option value="">Auto-detect status</option>
+      <option value="Active">Active / Cleared</option>
+      <option value="Questionable">Questionable</option>
+      <option value="Out">Out (1 wk)</option>
+      <option value="IR">IR</option>
+      <option value="Season-Ending IR">Season-Ending IR</option>
+    </select>
+    <input type="number" name="ppg_delta_pct" step="1" min="-45" max="35" placeholder="PPG % (auto)" class="inp-xs">
+    <button type="submit" class="primary btn-sm">Quantify &amp; Store</button>
+  </div>
+</form>
+"""
+
+    # Stored Events List
+    if events:
+        items_html = []
+        for ev in events[:12]:
+            active = int(ev.get("active", 1)) == 1
+            ag = str(ev.get("agent") or "Dr. Dolphin")
+            icon = _agent_icon(ag)
+            handle = str(ev.get("source_handle") or ev.get("source_type") or "")
+            url = str(ev.get("source_url") or "")
+            pub = str(ev.get("published_at") or "")[:16].replace("T", " ")
+            tags = []
+            if ev.get("injury_status"):
+                st_cls = "pill-danger" if ev["injury_status"] in ("Season-Ending IR", "IR", "Out", "PUP", "Suspended") else ("pill-warn" if ev["injury_status"] in ("Questionable", "Doubtful") else "pill-ok")
+                tags.append(f'<span class="intel-pill {st_cls}">{escape(ev["injury_status"])}</span>')
+            if ev.get("body_part"):
+                tags.append(f'<span class="intel-pill pill-muted">{escape(ev["body_part"])}</span>')
+            if ev.get("return_week") == 99:
+                tags.append('<span class="intel-pill pill-danger">Out for 2026</span>')
+            elif ev.get("return_week"):
+                tags.append(f'<span class="intel-pill pill-muted">Target W{int(ev["return_week"])}</span>')
+            if abs(float(ev.get("ros_ppg_delta_pct") or 0.0)) >= 0.5:
+                d_val = float(ev["ros_ppg_delta_pct"])
+                tags.append(f'<span class="intel-pill {"pill-ok" if d_val > 0 else "pill-danger"}">{d_val:+.1f}% ROS PPG</span>')
+            if float(ev.get("year1_recovery_pct") or 0.0) < -0.5:
+                tags.append(f'<span class="intel-pill pill-warn">{float(ev["year1_recovery_pct"]):+.1f}% 2027 Rec</span>')
+
+            src_html = (
+                f'<a href="{escape(url)}" target="_blank" rel="noopener">{escape(handle)} ↗</a>'
+                if url else escape(handle)
+            )
+            toggle_lbl = "Mute" if active else "Restore"
+            items_html.append(
+                f'<article class="intel-item{" is-muted" if not active else ""}">'
+                f'<div class="intel-item-top">'
+                f'<span class="intel-agent">{icon} <strong>{escape(ag)}</strong></span>'
+                f'<span class="intel-src">{src_html} · {escape(pub)}</span>'
+                f'<form method="post" action="/api/intel/toggle" class="intel-toggle-form">'
+                f'<input type="hidden" name="event_id" value="{escape(ev["id"])}">'
+                f'<input type="hidden" name="active" value="{0 if active else 1}">'
+                f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+                f'<button type="submit" class="btn-micro">{toggle_lbl}</button>'
+                f'</form></div>'
+                f'<p class="intel-headline">{escape(ev.get("headline") or "")}</p>'
+                f'<div class="intel-tags">{"".join(tags)}</div>'
+                f'</article>'
+            )
+        ledger_list = '<div class="intel-list">' + "".join(items_html) + "</div>"
+    else:
+        ledger_list = (
+            '<p class="sheet-empty">Clean wire — no active injury alerts or negative beat reports stored on MacBook. '
+            'Paste any breaking tweet above to quantify its valuation impact immediately.</p>'
+        )
+
+    # Poller Status & Optional X API v2 Connector Settings
+    sync_bits = []
+    for key, label in (("sleeper_api", "Sleeper"), ("espn_injury", "ESPN Injuries"), ("free_news_rss", "News RSS"), ("x_api", "X API v2")):
+        st = sources.get(key) or {}
+        ts = str(st.get("last_sync_at") or "")[11:16]
+        cnt = st.get("last_count", 0)
+        if key == "x_api" and not x_cfg:
+            sync_bits.append('<span class="intel-pill pill-muted">X API v2: Ready (add token)</span>')
+        else:
+            sync_bits.append(f'<span class="intel-pill pill-ok">{label}: {cnt} · {escape(ts or "live")} UTC</span>')
+
+    feeds_panel = f"""
+<details class="feeds-drawer">
+  <summary class="override-summary">MacBook Intel Feeds &amp; X (Twitter) API Connector ({int(poller.get("activeEvents") or 0)} active records)</summary>
+  <div class="feeds-body">
+    <div class="intel-tags">{"".join(sync_bits)}</div>
+    <form method="post" action="/api/intel/sync" class="inline-form">
+      <input type="hidden" name="return_to" value="{escape(return_to)}">
+      <button type="submit" class="btn-export btn-sm">↻ Sync Sleeper + ESPN + News Now</button>
+    </form>
+    <form method="post" action="/api/intel/settings" class="x-settings-form">
+      <input type="hidden" name="return_to" value="{escape(return_to)}">
+      <label>X API v2 Bearer Token {'(Connected ✓)' if x_cfg else '(Optional — stored locally on MacBook)'}
+        <input type="password" name="x_bearer_token" placeholder="{'•••••••• (leave blank to keep)' if x_cfg else 'Paste X_BEARER_TOKEN to auto-stream Schefter/Rapoport/beats'}">
+      </label>
+      <label>Watched Insider &amp; Beat Handles (comma-separated)
+        <input type="text" name="x_handles" value="{escape(', '.join(x_handles))}">
+      </label>
+      <button type="submit" class="primary btn-sm">Save X Connector</button>
+    </form>
+  </div>
+</details>
+"""
+    return _section(
+        "Quantified News, Tweets & Injury Ledger (MacBook Store)",
+        drop_form + ledger_list + feeds_panel,
+        "Stored locally in data/intel/intel.db and wired directly into Dr. Dolphin, Octo, Hawkeye, and DCF cash flows.",
+        extra_cls="block-intel",
+    )
+
+
+def _render_ripples_section(
+    ctx: PlayerSheetContext,
+    return_to: str,
+    escape: Callable[[Any], str],
+) -> str:
+    if not ctx.team_ripples:
+        return ""
+    rows = []
+    for rp in ctx.team_ripples:
+        t_gsis = str(rp.get("targetGsis") or "")
+        t_name = str(rp.get("targetName") or "")
+        boost = float(rp.get("boostPct") or 0.0)
+        reason = str(rp.get("reason") or "")
+        dest_url = f"/player?gsis={urllib.parse.quote(t_gsis)}&season={ctx.season}"
+        rows.append(
+            f'<div class="ripple-row">'
+            f'<div class="ripple-copy">'
+            f'<a href="{dest_url}"><strong>{escape(t_name)}</strong></a> '
+            f'<span class="pos {escape(rp.get("targetPos") or "")}">{escape(rp.get("targetPos") or "")}</span>'
+            f'<p class="sheet-note" style="margin:2px 0 0;">{escape(reason)}</p>'
+            f'</div>'
+            f'<form method="post" action="/api/intel/ingest" class="ripple-form">'
+            f'<input type="hidden" name="gsis_id" value="{escape(t_gsis)}">'
+            f'<input type="hidden" name="text" value="{escape(reason)}">'
+            f'<input type="hidden" name="source_handle" value="Octo Ripple Desk">'
+            f'<input type="hidden" name="agent_override" value="Octo">'
+            f'<input type="hidden" name="ppg_delta_pct" value="{boost:.1f}">'
+            f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+            f'<button type="submit" class="btn-export btn-sm">Apply +{boost:.1f}% →</button>'
+            f'</form></div>'
+        )
+    return _section(
+        "Teammate Ripple Effects (1-Click Apply)",
+        '<div class="ripple-list">' + "".join(rows) + "</div>",
+        "Quantified target & touch redistribution on this offense — stays opt-in until you click Apply.",
+        extra_cls="block-ripples",
+    )
+
+
 def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sample_badge_html: str) -> str:
     pos = ctx.pos or "WR"
     pos_cls = escape(pos)
@@ -442,24 +875,31 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
     det = ctx.engine_detail or {}
     bd = det.get("breakdown") or {}
     val = ctx.valuation or {}
-    proj_week = ctx.bio.get("__proj_week__") or bd.get("week") or 14
+    intel = ctx.intel_summary or {}
+    bridge = val.get("valuationBridge") or {}
+    proj_week = ctx.bio.get("__proj_week__") or 14
+
+    base_url = f"/player?gsis={urllib.parse.quote(ctx.gsis_id)}&season={ctx.season}"
+    return_to = f"{base_url}&view={escape(ctx.view_mode)}"
 
     # Hero equity price = Intrinsic DCF (0..10,000 scale) with Market comparison
     intrinsic = val.get("intrinsicValue")
     market = val.get("marketValue")
     edge_pct = val.get("mispricingPct")
     signal = val.get("signal") or ""
-    sig_cls = "edge-pos" if (edge_pct or 0) >= 10 else ("edge-neg" if (edge_pct or 0) <= -10 else "edge-fair")
+    if "Drop" in signal or "IR / Out" in signal:
+        sig_cls = "edge-neg"
+    else:
+        sig_cls = "edge-pos" if (edge_pct or 0) >= 10 else ("edge-neg" if (edge_pct or 0) <= -10 else "edge-fair")
 
     if intrinsic is not None:
-        edge_pill = (
-            f'<span class="edge-pill {sig_cls}">{edge_pct:+.1f}% vs Mkt · {escape(signal)}</span>'
-            if edge_pct is not None
-            else '<span class="edge-pill edge-fair">Intrinsic DCF</span>'
-        )
+        if edge_pct is not None:
+            edge_pill = f'<span class="edge-pill {sig_cls}">{edge_pct:+.1f}% vs Mkt · {escape(signal)}</span>'
+        else:
+            edge_pill = f'<span class="edge-pill {sig_cls}">{escape(signal or "Intrinsic DCF")}</span>'
         price_html = (
             f'<p class="ticker-price">{_fmt_int(intrinsic)}</p>'
-            f'<p class="ticker-price-label">Intrinsic DCF Equity Value · {edge_pill}</p>'
+            f'<p class="ticker-price-label">Intrinsic DCF ({escape(ctx.val_mode.title())}) · {edge_pill}</p>'
         )
     else:
         price = eng.get("titleOddsPp")
@@ -469,6 +909,32 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             if price is not None
             else '<p class="ticker-price missing">—</p><p class="ticker-price-label">No valuation row</p>'
         )
+
+    # Live status & 4-week availability strip (W14-W17)
+    status_txt = str(bridge.get("status") or intel.get("status") or ctx.bio.get("injury_status") or "Active")
+    sev = str(bridge.get("severity") or intel.get("severity") or ("ok" if status_txt == "Active" else "warn"))
+    body_part = str(bridge.get("bodyPart") or intel.get("bodyPart") or "")
+    ret_label = str(bridge.get("returnLabel") or intel.get("returnLabel") or "Active · 4/4 ROS games")
+    wk_probs = intel.get("weekPlayProbs") or {"14": 1.0, "15": 1.0, "16": 1.0, "17": 1.0}
+    wk_chips = []
+    for wk in (14, 15, 16, 17):
+        pr = float(wk_probs.get(str(wk), 1.0))
+        c_cls = "wk-ok" if pr >= 0.85 else ("wk-warn" if pr >= 0.25 else "wk-out")
+        c_lbl = "OUT" if pr <= 0.01 else f"{int(round(pr * 100))}%"
+        wk_chips.append(f'<span class="wk-chip {c_cls}"><strong>W{wk}</strong> {c_lbl}</span>')
+
+    status_banner_detail = f"{status_txt}" + (f" · {body_part}" if body_part else "") + f" · {ret_label}"
+    headline_note = str(bridge.get("headline") or intel.get("headline") or "")
+    status_banner = (
+        f'<div class="status-banner sev-{escape(sev)}">'
+        f'<div class="status-banner-main">'
+        f'<span class="status-dot dot-{escape(sev)}"></span>'
+        f'<strong>{escape(status_banner_detail)}</strong>'
+        f'{f"<span class=status-headline> — {escape(headline_note[:120])}</span>" if headline_note and status_txt != "Active" else ""}'
+        f'</div>'
+        f'<div class="wk-avail-strip">{"".join(wk_chips)}</div>'
+        f'</div>'
+    )
 
     bio_bits = []
     age = val.get("age") if val.get("age") is not None else (ctx.season_stats or {}).get("age")
@@ -491,38 +957,78 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         draft_bits.append(f'Razzle #{val["intrinsicRank"]} ({pos}{val.get("intrinsicPosRank")})')
 
     key_stats = [
-        ("Market (Trades)", _fmt_int(market), False),
+        ("Market", _fmt_int(market), False),
         ("Proj PPG", _fmt_num(val.get("thesisPpg") if val else eng.get("proj"), 1), False),
+        ("ROS Games", f"{float(bridge.get('rosExpectedGames', 4.0)):.1f}/4", False),
         ("Weekly σ", _fmt_num(val.get("weeklySd") if val else eng.get("sd"), 1), True),
         ("Leverage", f"{val['leverage']['score']} · {val['leverage']['tier']}" if val.get("leverage") else "—", False),
     ]
 
-    header = f"""
-<header class="ticker-strip card{stripe}">
-  <div class="ticker-id">
-    <p class="ticker-name">{escape(ctx.name)}</p>
-    <p class="ticker-meta">
-      <span class="pos {pos_cls}">{pos_cls}</span>
-      <span class="ticker-team">{escape(ctx.team or "—")}</span>
-      {f'<span class="ticker-inj">{escape(ctx.bio["injury_status"])}</span>' if ctx.bio.get("injury_status") else ""}
-    </p>
-    <p class="ticker-bio">{escape(" · ".join(bio_bits) or "Bio not in roster file.")}</p>
-    <p class="ticker-bio faint">{escape(" · ".join(draft_bits))}</p>
+    # Mode Switcher Bar (Tear Sheet | Terminal | Film Room + quick Dynasty/Redraft toggle)
+    other_mode = "redraft" if ctx.val_mode == "dynasty" else "dynasty"
+    mode_switcher = f"""
+<div class="sheet-modebar card">
+  <div class="mode-tabs" role="tablist" aria-label="Player sheet view mode">
+    <button type="button" class="mode-tab{' is-active' if ctx.view_mode == 'sheet' else ''}" data-set-view="sheet">Tear Sheet</button>
+    <button type="button" class="mode-tab{' is-active' if ctx.view_mode == 'terminal' else ''}" data-set-view="terminal">Terminal</button>
+    <button type="button" class="mode-tab{' is-active' if ctx.view_mode == 'film' else ''}" data-set-view="film">Film Room</button>
   </div>
-  <div class="ticker-quote">
-    {price_html}
-    <div class="ticker-keys">
-      {"".join(
-        f'<div class="ticker-key"><span class="label{" keep-case" if kc else ""}">{escape(label)}</span>'
-        f'<span class="value">{escape(v)}</span></div>'
-        for label, v, kc in key_stats
-      )}
+  <div class="mode-right">
+    <form method="post" action="/engine/thesis" class="inline-form">
+      <input type="hidden" name="mode" value="{other_mode}">
+      <input type="hidden" name="return_to" value="{escape(return_to)}">
+      <button type="submit" class="mode-format-pill" title="Switch valuation horizon between Dynasty and Redraft">
+        Format: <strong>{escape(ctx.val_mode.upper())}</strong> ⇄
+      </button>
+    </form>
+    <button type="button" class="btn-export btn-sm" data-open-drawer>Tune 8 Levers ⚙</button>
+  </div>
+</div>
+"""
+
+    jersey_badge = f'<span class="jersey-tag">#{escape(ctx.jersey_number)}</span>' if ctx.jersey_number else ""
+    avatar_html = (
+        f'<div class="hero-avatar-wrap ring-{escape(sev)}">'
+        f'<img src="{escape(ctx.headshot_url)}" alt="{escape(ctx.name)}" class="hero-avatar" loading="eager" decoding="async">'
+        f'{jersey_badge}'
+        f'</div>'
+    )
+
+    header = f"""
+<header class="ticker-strip hero-scouting card{stripe}">
+  <div class="hero-top-row">
+    <div class="hero-identity">
+      {avatar_html}
+      <div class="ticker-id">
+        <p class="ticker-name">{escape(ctx.name)}</p>
+        <p class="ticker-meta">
+          <span class="pos {pos_cls}">{pos_cls}</span>
+          <span class="ticker-team">{escape(ctx.team or "—")}</span>
+          <span class="status-pill-inline sev-{escape(sev)}">{escape(status_txt)}</span>
+        </p>
+        <p class="ticker-bio">{escape(" · ".join(bio_bits) or "Bio not in roster file.")}</p>
+        <p class="ticker-bio faint">{escape(" · ".join(draft_bits))}</p>
+      </div>
+    </div>
+    <div class="ticker-quote">
+      {price_html}
+      <div class="ticker-keys">
+        {"".join(
+          f'<div class="ticker-key"><span class="label{" keep-case" if kc else ""}">{escape(label)}</span>'
+          f'<span class="value">{escape(v)}</span></div>'
+          for label, v, kc in key_stats
+        )}
+      </div>
     </div>
   </div>
+  {status_banner}
 </header>
 """
 
-    # 1. Hero Football Field + Quick Player Aura Nudge (Quantify Your Gut right on the Tear Sheet!)
+    # 1. Valuation Bridge (Strict Cash-Flow Audit)
+    bridge_section = _render_valuation_bridge(ctx, val, return_to, escape) if val else ""
+
+    # 2. Football Field + Quick Player Gut Nudge
     ff_section = ""
     if val:
         nudge_val = int(round(ctx.active_nudge_pct))
@@ -531,23 +1037,46 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
 <form method="post" action="/thesis/nudge" class="nudge-bar">
   <input type="hidden" name="nudge_gsis" value="{escape(ctx.gsis_id)}">
   <input type="hidden" name="nudge_name" value="{escape(ctx.name)}">
-  <input type="hidden" name="return_to" value="/player?gsis={urllib.parse.quote(ctx.gsis_id)}&season={ctx.season}">
+  <input type="hidden" name="return_to" value="{escape(return_to)}">
   <label class="nudge-label">Gut nudge on {escape(ctx.name)}:
     <input type="range" name="nudge_pct" min="-25" max="25" step="5" value="{nudge_val}"
       oninput="this.nextElementSibling.textContent=(this.value>0?'+':'')+this.value+'%'">
     <strong class="nudge-readout">{nudge_val:+d}%</strong>
   </label>
   <button type="submit" class="primary btn-sm">Apply</button>
-  <button type="button" class="btn-export btn-sm" data-open-drawer>Tune 8 Levers ⚙</button>
 </form>
 <p class="sheet-note" style="margin-bottom:0;">Active model: <strong>{thesis_bar}</strong></p>
 """
         ff_section = _section(
             "Valuation Football Field (4-Pillar CBV Framework)",
             render_football_field_svg(val, escape) + nudge_form,
+            extra_cls="block-ff",
         )
 
-    # 2. Staff Desk Notes (Real, data-backed staff observations — zero AI copy, zero Sample stub)
+    # 3. Quantified News, Tweets & Injury Ledger
+    intel_section = _render_intel_ledger(ctx, return_to, escape)
+
+    # 4. Teammate Ripple Effects
+    ripples_section = _render_ripples_section(ctx, return_to, escape)
+
+    # 5. Film-Room Visual Radar + Weekly Chart Pair (promoted in Film Room mode!)
+    radar_svg = _svg_radar_chart(val.get("radar") or {}, ctx.name, escape) if val else ""
+    weekly_svg = _svg_weekly_chart(ctx.weekly_chart, proj_week)
+    season_svg = _svg_season_chart(ctx.season_chart)
+    performance = _section(
+        "Price & performance (W1–W13 Actuals + W14–W17 ROS Forecast)",
+        weekly_svg + season_svg,
+        "Recorded nflverse 2026 PPR with shaded DNP/OUT weeks and live availability-weighted forecast.",
+        extra_cls="block-perf",
+    )
+    radar_card = _section(
+        "6-Axis Positional Profile",
+        radar_svg,
+        "Positional percentile ranks across production, volume, efficiency, floor, age runway, and draft capital.",
+        extra_cls="block-radar",
+    ) if val else ""
+
+    # 6. Staff Desk Notes (6-Staff Film Room Briefing)
     staff_section = ""
     if ctx.staff_notes:
         cards = []
@@ -559,24 +1088,29 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
                 f'<p class="staff-body">{escape(note.get("body", ""))}</p>'
                 "</div>"
             )
-        staff_section = _section("Film-Room Desk Notes", '<div class="staff-notes-grid">' + "".join(cards) + "</div>")
+        staff_section = _section(
+            "Film-Room Desk Notes",
+            '<div class="staff-notes-grid">' + "".join(cards) + "</div>",
+            extra_cls="block-staff",
+        )
 
-    # 3. DCF Cash-Flow Accounting Schedule (Show Your Work — real year-by-year math!)
+    # 7. DCF Cash-Flow Accounting Schedule
     dcf_section = ""
     cfs = ((val.get("pillars") or {}).get("income") or {}).get("cashFlows") or []
     if cfs:
         cf_rows = "".join(
-            f"<tr><td>{r['year']}</td><td class='num'>{r['age']:.1f}</td>"
+            f"<tr><td>{escape(r.get('label') or r['year'])}</td><td class='num'>{r['age']:.1f}</td>"
+            f"<td class='num'>{r.get('games', 15.0):.1f}</td>"
             f"<td class='num'>{r['ppg']:.1f}</td><td class='num'>{r['par']:.1f}</td>"
-            f"<td class='num'>{r['ageFactor']:.2f}×</td><td class='num'>{r['discountFactor']:.3f}</td>"
+            f"<td class='num'>{r['discountFactor']:.3f}</td>"
             f"<td class='num'><strong>{r['pvPar']:.1f}</strong></td></tr>"
             for r in cfs
         )
         cost_p = (val.get("pillars") or {}).get("cost") or {}
         dcf_table = (
             "<table class='sheet-table compact'><thead><tr>"
-            "<th>Year</th><th class='num'>Age</th><th class='num'>Proj PPG</th><th class='num'>Annual PAR</th>"
-            "<th class='num'>Age Curve</th><th class='num'>Disc Factor</th><th class='num'>PV(PAR)</th>"
+            "<th>Period</th><th class='num'>Age</th><th class='num'>E[G]</th><th class='num'>Proj PPG</th>"
+            "<th class='num'>PAR</th><th class='num'>Disc</th><th class='num'>PV(PAR)</th>"
             "</tr></thead><tbody>"
             + cf_rows
             + "</tbody></table>"
@@ -585,23 +1119,25 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             f"Cost Approach ({escape(cost_p.get('label', ''))}): NFL Capital {_fmt_int(cost_p.get('nflCapitalVal'))} "
             f"({int(round((cost_p.get('nflCapitalWeight') or 0)*100))}% wt) + Replacement {_fmt_int(cost_p.get('replacementVal'))}.</p>"
         )
-        dcf_section = _disclosure("Income Approach — DCF Cash-Flow Schedule", "Show your work · Year-by-year PAR", dcf_table, opened=True)
+        dcf_section = _disclosure(
+            "Income Approach — DCF Cash-Flow Schedule",
+            "Show your work · Period-by-period PAR",
+            dcf_table,
+            opened=True,
+            extra_cls="block-dcf",
+        )
 
-    # 4. Charts (Weekly actuals + forecast ±1σ, Career PPR)
-    performance = _section(
-        "Price & performance",
-        _svg_weekly_chart(ctx.weekly_chart, proj_week) + _svg_season_chart(ctx.season_chart),
-        "Recorded nflverse PPR vs Bayesian weekly forecast and ±1σ volatility band.",
-    )
-
-    # 5. Comparable Players (Aligned 4-column Trading Comps table — zero awkward wrapping!)
+    # 8. Comparable Players (Trading Comps — with mini MacBook headshots!)
     comp_rows = ""
     for c in ctx.comps:
         if "marketValue" in c:
+            c_url = headshot_url_for_player(c["gsisId"], name=c.get("name") or "", pos=pos, team=c.get("team") or "")
             comp_rows += (
-                f'<tr><td><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
+                f'<tr><td class="comp-peer-cell">'
+                f'<img src="{escape(c_url)}" alt="" class="mini-avatar" loading="lazy">'
+                f'<div><a href="/player?gsis={escape(c["gsisId"])}&season={ctx.season}">'
                 f'<strong>{escape(c.get("name") or c["gsisId"])}</strong></a> '
-                f'<span class="meta">{escape(c.get("team") or "")} · {escape(_fmt_num(c.get("age"), 0))}y</span></td>'
+                f'<span class="meta">{escape(c.get("team") or "")} · {escape(_fmt_num(c.get("age"), 0))}y</span></div></td>'
                 f'<td class="num nowrap">{c["similarity"]}%</td>'
                 f'<td class="num nowrap">{_fmt_int(c.get("marketValue"))}</td>'
                 f'<td class="num nowrap"><strong>{_fmt_int(c.get("intrinsicValue"))}</strong></td></tr>'
@@ -618,9 +1154,10 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         "<table class='sheet-table compact'><thead><tr><th>Peer</th><th class='num'>Match</th><th class='num'>Mkt</th><th class='num'>DCF</th></tr></thead><tbody>"
         + (comp_rows or "<tr><td colspan='4'>No peer comps found.</td></tr>")
         + "</tbody></table>",
+        extra_cls="block-comps",
     )
 
-    # 6. In-League Precedent Trades (if player was traded in user's connected Sleeper league)
+    # 9. In-League Precedent Trades
     trades_section = ""
     if ctx.in_league_trades:
         t_items = "".join(
@@ -628,9 +1165,9 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             f"<span class='meta'>({escape(t.get('deltaLabel', ''))})</span></li>"
             for t in ctx.in_league_trades[:6]
         )
-        trades_section = _section("In-League Precedent Trades", f"<ul class='comp-list'>{t_items}</ul>")
+        trades_section = _section("In-League Precedent Trades", f"<ul class='comp-list'>{t_items}</ul>", extra_cls="block-trades")
 
-    # 7. Football Inputs (One click down — progressive disclosure!)
+    # 10. Football Inputs (Collapsible)
     val_rows = ""
     if bd:
         val_rows = "<table class='sheet-table'><tbody>"
@@ -650,7 +1187,13 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         val_rows += "</tbody></table>"
     else:
         val_rows = "<p class='sheet-empty'>Derived from live 2024–2026 nflverse accounting + compiled league scoring.</p>"
-    valuation_inputs = _disclosure(f"Football inputs · Accounting & Model (W{proj_week})", "One click down", val_rows, opened=False)
+    valuation_inputs = _disclosure(
+        f"Football inputs · Accounting & Model (W{proj_week})",
+        "One click down",
+        val_rows,
+        opened=False,
+        extra_cls="block-inputs",
+    )
 
     pct = det.get("percentiles") or {}
     radar = val.get("radar") or {}
@@ -678,22 +1221,23 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             pctl_txt = f" <span class='pct-rank'>P{pctl}</span>" if pctl is not None else ""
             usage_body += f"<tr><th>{escape(label)}</th><td class='num'>{escape(_fmt_num(v, 3))}{pctl_txt}</td></tr>"
     usage_body += "</tbody></table>"
-    usage = _disclosure("Usage, efficiency & 6-axis profile", "Positional percentiles", usage_body, opened=True)
+    usage = _disclosure("Usage, efficiency & 6-axis profile", "Positional percentiles", usage_body, opened=False, extra_cls="block-usage")
 
     wk_row = next((r for r in (det.get("weekly") or []) if r.get("week") == proj_week), {})
     lev = val.get("leverage") or {}
     risk_body = f"""
 <table class="sheet-table"><tbody>
+<tr><th>Live Status</th><td><strong>{escape(status_txt)}</strong>{f" ({escape(body_part)})" if body_part else ""}</td></tr>
+<tr><th>Expected ROS Games</th><td class="num">{float(bridge.get("rosExpectedGames", 4.0)):.1f} / 4</td></tr>
 <tr><th>Weekly σ</th><td class="num">{escape(_fmt_num(val.get("weeklySd") if val else eng.get("sd")))}</td></tr>
 <tr><th>Floor (μ−σ)</th><td class="num">{escape(_fmt_num(wk_row.get("floor") if wk_row else (max(0.0, (val.get("thesisPpg") or 0) - (val.get("weeklySd") or 0)) if val else None)))}</td></tr>
 <tr><th>Ceiling (μ+σ)</th><td class="num">{escape(_fmt_num(wk_row.get("ceiling") if wk_row else (((val.get("thesisPpg") or 0) + (val.get("weeklySd") or 0)) if val else None)))}</td></tr>
 <tr><th>Empirical Leverage</th><td class="num">{escape(f"{lev.get('score')} ({lev.get('tier')})" if lev else "—")}</td></tr>
 <tr><th>Team Scoring Share</th><td class="num">{escape(f"{lev.get('teamSharePct')}%" if lev else "—")}</td></tr>
-<tr><th>Injury (Sleeper)</th><td>{escape(ctx.bio.get("injury_status") or ctx.bio.get("status") or "Active / Healthy")}</td></tr>
 </tbody></table>
 <p class="sheet-note">{escape(lev.get("note") or "")}</p>
 """
-    risk = _section("Risk & empirical leverage", risk_body)
+    risk = _section("Risk & empirical leverage", risk_body, extra_cls="block-risk")
 
     sched_rows = ""
     eng_up_by_wk = {int(r["week"]): r for r in (det.get("upcoming") or []) if r.get("week") is not None}
@@ -703,30 +1247,23 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             wk = int(row["week"])
             eu = eng_up_by_wk.get(wk) or {}
             ha = "vs " if row.get("homeSign") == 1 else "@ "
+            pr = float(wk_probs.get(str(wk), 1.0))
+            pr_txt = "OUT" if pr <= 0.01 else f"{int(round(pr * 100))}%"
             sched_rows += (
                 f"<tr><td>W{wk}</td><td>{ha}{escape(row.get('opponent') or '')}</td>"
+                f"<td class='num'>{pr_txt}</td>"
                 f"<td class='num'>{escape(_fmt_num(eu.get('teamPts'), 1))}</td>"
-                f"<td class='num'>{escape(_fmt_num(eu.get('yardsMult'), 3))}</td>"
-                f"<td class='num'>{escape(_fmt_num(eu.get('tdMult'), 3))}</td></tr>"
-            )
-    else:
-        for row in det.get("upcoming") or []:
-            if int(row.get("week") or 0) < int(proj_week):
-                continue
-            sched_rows += (
-                f"<tr><td>W{row['week']}</td><td>{escape(row.get('opp') or '')}</td>"
-                f"<td class='num'>{escape(_fmt_num(row.get('teamPts'), 1))}</td>"
-                f"<td class='num'>{escape(_fmt_num(row.get('yardsMult'), 3))}</td>"
-                f"<td class='num'>{escape(_fmt_num(row.get('tdMult'), 3))}</td></tr>"
+                f"<td class='num'>{escape(_fmt_num(eu.get('yardsMult'), 3))}</td></tr>"
             )
     schedule = _disclosure(
         f"Schedule & matchup (W{proj_week}–W17)",
-        "Remaining games",
-        "<table class='sheet-table'><thead><tr><th>Wk</th><th>Opp</th><th>Team E[pts]</th>"
-        "<th>Yds mult</th><th>TD mult</th></tr></thead><tbody>"
+        "Remaining games + play prob",
+        "<table class='sheet-table'><thead><tr><th>Wk</th><th>Opp</th><th class='num'>Play%</th>"
+        "<th class='num'>Team E[pts]</th><th class='num'>Yds mult</th></tr></thead><tbody>"
         + (sched_rows or "<tr><td colspan='5'>No remaining regular-season games.</td></tr>")
         + "</tbody></table>",
         opened=False,
+        extra_cls="block-sched",
     )
 
     fin_head = "<table class='sheet-table'><thead><tr><th>Season</th><th>Team</th><th>GP</th><th>PPR</th><th>PPG</th></tr></thead><tbody>"
@@ -738,7 +1275,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             f"<td class='num'>{escape(_fmt_num(r.get('ppr'), 1))}</td>"
             f"<td class='num'>{escape(_fmt_num(r.get('ppg'), 1))}</td></tr>"
         )
-    financials = _disclosure("Career financials (2015–2026)", f"{len(ctx.career_rows)} seasons", fin_head + fin_rows + "</tbody></table>", opened=True)
+    financials = _disclosure("Career financials (2015–2026)", f"{len(ctx.career_rows)} seasons", fin_head + fin_rows + "</tbody></table>", opened=False, extra_cls="block-fin")
 
     log_head = "<table class='sheet-table compact'><thead><tr><th>Wk</th><th>Opp</th><th>PPR</th><th>TGT</th><th>REC</th><th>RY</th><th>PY</th></tr></thead><tbody>"
     log_rows = ""
@@ -751,32 +1288,76 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
             f"<td class='num'>{escape(_fmt_num(r.get('ry'), 0))}</td>"
             f"<td class='num'>{escape(_fmt_num(r.get('py'), 0))}</td></tr>"
         )
-    game_log = _disclosure("Game log", f"{ctx.season} weekly ledger", log_head + (log_rows or "<tr><td colspan='7'>No weekly rows.</td></tr>") + "</tbody></table>", opened=False)
+    game_log = _disclosure("Game log", f"{ctx.season} W1–13 ledger", log_head + (log_rows or "<tr><td colspan='7'>No weekly rows.</td></tr>") + "</tbody></table>", opened=False, extra_cls="block-gamelog")
 
     league = ""
     lg_name = ctx.bio.get("__league_name__") or ""
     if ctx.league_owners:
         lg_bit = f" ({escape(lg_name)})" if lg_name else ""
-        league = _section("Your league", f"<p>Rostered on: <strong>{escape(', '.join(ctx.league_owners))}</strong>{lg_bit}</p>")
+        league = _section("Your league", f"<p>Rostered on: <strong>{escape(', '.join(ctx.league_owners))}</strong>{lg_bit}</p>", extra_cls="block-league")
     elif lg_name:
-        league = _section("Your league", f"<p class='sheet-note'>Currently unrostered (Free Agent) in <strong>{escape(lg_name)}</strong>.</p>")
+        league = _section("Your league", f"<p class='sheet-note'>Currently unrostered (Free Agent) in <strong>{escape(lg_name)}</strong>.</p>", extra_cls="block-league")
     elif ctx.kind == "nfl_skill":
-        league = _section("Your league", "<p class='sheet-note'>Connect a Sleeper league on <a href='/home'>Home</a> to see roster ownership &amp; trade fits here.</p>")
+        league = _section("Your league", "<p class='sheet-note'>Connect a Sleeper league on <a href='/home'>Home</a> to see roster ownership &amp; trade fits here.</p>", extra_cls="block-league")
 
     notes_html = "".join(f"<p class='sheet-note'>{escape(n)}</p>" for n in ctx.notes)
-    source = f'<p class="source-line">Sources: <a href="{escape(ctx.source_url)}">nflverse regular season</a> · FantasyCalc live completed trades</p>' if ctx.source_url else ""
+    source = f'<p class="source-line">Sources: <a href="{escape(ctx.source_url)}">nflverse W1–13</a> · FantasyCalc live trades · MacBook Intel Store (Sleeper, ESPN, News RSS)</p>' if ctx.source_url else ""
+
+    mode_script = """
+<script>
+(function(){
+  var root = document.getElementById('razzle-tear-sheet');
+  if(!root) return;
+  var buttons = root.querySelectorAll('[data-set-view]');
+  var urlParams = new URLSearchParams(window.location.search);
+  var initial = urlParams.get('view') || localStorage.getItem('razzle_sheet_view') || root.getAttribute('data-sheet-view') || 'sheet';
+  function applyView(v){
+    if(['sheet','terminal','film'].indexOf(v) === -1) v = 'sheet';
+    root.setAttribute('data-sheet-view', v);
+    buttons.forEach(function(b){ b.classList.toggle('is-active', b.getAttribute('data-set-view') === v); });
+    if(v === 'terminal'){
+      root.querySelectorAll('details.sheet-disclosure').forEach(function(d){ d.open = true; });
+    }
+    try{ localStorage.setItem('razzle_sheet_view', v); }catch(e){}
+  }
+  buttons.forEach(function(b){
+    b.addEventListener('click', function(){
+      var v = b.getAttribute('data-set-view');
+      applyView(v);
+      try{
+        var u = new URL(window.location.href);
+        u.searchParams.set('view', v);
+        window.history.replaceState({}, '', u.toString());
+      }catch(e){}
+    });
+  });
+  applyView(initial);
+})();
+</script>
+"""
 
     return f"""
-<div class="tear-sheet">
+<div id="razzle-tear-sheet" class="tear-sheet" data-sheet-view="{escape(ctx.view_mode)}">
+{mode_switcher}
 {header}
-{ff_section}
-{staff_section}
-<div class="tear-grid">
-  <div class="tear-main">{dcf_section}{performance}{financials}{game_log}</div>
-  <div class="tear-side">{comps}{trades_section}{usage}{risk}{valuation_inputs}{schedule}{league}</div>
+<div class="sheet-flow">
+  {bridge_section}
+  {ff_section}
+  {intel_section}
+  {ripples_section}
+  {staff_section}
+  <div class="film-visual-pair">
+    {radar_card}
+    {performance}
+  </div>
+  <div class="tear-grid">
+    <div class="tear-main">{dcf_section}{financials}{game_log}</div>
+    <div class="tear-side">{comps}{trades_section}{usage}{risk}{valuation_inputs}{schedule}{league}</div>
+  </div>
 </div>
 {notes_html}
 {source}
+{mode_script}
 </div>
 """
 
@@ -801,12 +1382,15 @@ def render_college_tear(ctx: PlayerSheetContext, escape: Callable, sample_badge_
             if ctx.season_stats.get(key) is not None and ctx.season_stats.get(key) != "":
                 rows += f"<tr><th>{label}</th><td class='num'>{escape(ctx.season_stats[key])}</td></tr>"
     body = f"<table class='sheet-table'><tbody>{rows}</tbody></table>" if rows else "<p class='sheet-empty'>No college stat row.</p>"
+    hs_url = headshot_url_for_player(f"college-{ctx.name}", name=ctx.name, pos=ctx.pos, team=ctx.team)
     header = (
-        f'<header class="ticker-strip card stripe-qb">'
+        f'<header class="ticker-strip hero-scouting card stripe-qb">'
+        f'<div class="hero-top-row"><div class="hero-identity">'
+        f'<div class="hero-avatar-wrap ring-ok"><img src="{escape(hs_url)}" alt="{escape(ctx.name)}" class="hero-avatar"></div>'
         f'<div class="ticker-id"><p class="ticker-name">{escape(ctx.name)}</p>'
         f'<p class="ticker-meta"><span class="badge prospect">PROSPECT</span> '
         f'<span class="pos {escape(ctx.pos)}">{escape(ctx.pos)}</span> '
-        f'<span class="ticker-team">{escape(ctx.team)}</span></p></div></header>'
+        f'<span class="ticker-team">{escape(ctx.team)}</span></p></div></div></div></header>'
     )
     return header + _section(f"{ctx.season} College Accounting Ledger", body)
 

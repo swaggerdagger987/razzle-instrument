@@ -1570,7 +1570,9 @@ def _render_skill_tear_sheet(
     val_universe=None,
     league_intel=None,
     thesis=None,
+    view_mode="sheet",
 ):
+    from razzle.intel import compute_team_ripples, get_player_intel_summary, get_poller_status
     from razzle.player_sheet import build_nfl_skill_context, render_tear_sheet
     from razzle.staff import player_desk_notes
 
@@ -1581,6 +1583,11 @@ def _render_skill_tear_sheet(
         sidx = None
 
     val_row = (val_universe.get("players") or {}).get(gsis) if (val_universe and gsis) else None
+    val_mode = str((val_universe or {}).get("mode") or (thesis.mode if thesis else "dynasty"))
+    intel_summary = get_player_intel_summary(gsis) if gsis else {}
+    team_ripples = compute_team_ripples(gsis, (val_universe or {}).get("players") or {}) if (gsis and val_universe) else []
+    poller_status = get_poller_status()
+
     in_league_trades = []
     if league_intel and (gsis or sleeper_id):
         for tr in league_intel.get("precedentTrades") or []:
@@ -1611,6 +1618,11 @@ def _render_skill_tear_sheet(
         sleeper_rec=sleeper_rec,
         league_snapshot=league_snapshot,
         sleeper_index=sidx,
+        intel_summary=intel_summary,
+        team_ripples=team_ripples,
+        poller_status=poller_status,
+        val_mode=val_mode,
+        view_mode=view_mode,
         load_pack=load_nfl_pack,
         catalog_years=nfl_catalog_years(),
         week_pack_loader=_week_pack_loader(season),
@@ -1629,6 +1641,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
     cid = (query.get("cid") or "").strip()
     season_q = (query.get("season") or "").strip()
     legacy_name = (query.get("name") or "").strip()
+    view_mode = (query.get("view") or "sheet").strip().lower()
     stats_season, stats_on_disk = nfl_stats_season()
     inner = ""
     if league_snapshot is None and user:
@@ -1670,10 +1683,20 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                 if not stats_on_disk:
                     inner = render_empty_card(title, [missing_nfl_season_message(stats_season)])
                 else:
-                    gsis = rec.get("gsis_id") or ""
+                    from razzle.intel import resolve_gsis
+
+                    gsis = rec.get("gsis_id") or resolve_gsis("", title, pos) or ""
                     pack = load_nfl_pack(stats_season)
                     source = (pack or {}).get("source") or ""
                     player = nfl_by_gsis(stats_season).get(gsis) if gsis else None
+                    if not player and gsis and val_universe and gsis in (val_universe.get("players") or {}):
+                        vstub = val_universe["players"][gsis]
+                        player = {
+                            "gsisId": gsis,
+                            "name": vstub.get("name") or title,
+                            "pos": vstub.get("pos") or pos,
+                            "team": vstub.get("team") or team,
+                        }
                     if player:
                         inner = _render_skill_tear_sheet(
                             player,
@@ -1685,6 +1708,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                             val_universe=val_universe,
                             league_intel=league_intel,
                             thesis=thesis,
+                            view_mode=view_mode,
                         )
                     elif not gsis:
                         inner = render_empty_card(
@@ -1735,6 +1759,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                     val_universe=val_universe,
                     league_intel=league_intel,
                     thesis=thesis,
+                    view_mode=view_mode,
                 )
             else:
                 meta = load_engine_snapshot()
@@ -2172,6 +2197,31 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         user = current_user(self)
+        if path.startswith("/media/headshot/"):
+            from razzle.headshots import get_headshot_bytes
+
+            key = urllib.parse.unquote(path[len("/media/headshot/"):]).strip("/")
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {k: v[0] for k, v in query.items() if v}
+            img_bytes, ctype = get_headshot_bytes(
+                key,
+                sleeper_id=params.get("sid", ""),
+                name=params.get("name", ""),
+                pos=params.get("pos", ""),
+                team=params.get("team", ""),
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=604800, immutable")
+            self.send_header("Content-Length", str(len(img_bytes)))
+            self.end_headers()
+            self.wfile.write(img_bytes)
+            return
+        if path == "/api/intel/status":
+            from razzle.intel import get_poller_status
+
+            self.send_json(200, get_poller_status())
+            return
         if path.startswith("/design") or path in ("/shell.css", "/player.css"):
             self.serve_static(path)
             return
@@ -2371,6 +2421,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/thesis/nudge":
             self.post_engine_thesis(user, form)
             return
+        if path.startswith("/api/intel/"):
+            self.post_intel_action(path, form)
+            return
         if not user:
             self.redirect("/")
             return
@@ -2401,6 +2454,81 @@ class Handler(BaseHTTPRequestHandler):
         if not return_to.startswith("/") or return_to.startswith("//"):
             return_to = "/home" if user else "/screener/"
         self.redirect(return_to, [thesis_cookie_header(updated)])
+
+    def post_intel_action(self, path, form):
+        from razzle import intel as intel_mod
+
+        form = form or {}
+        return_to = (form.get("return_to") or "").strip()
+        if not return_to.startswith("/") or return_to.startswith("//"):
+            return_to = "/screener/"
+
+        if path == "/api/intel/ingest":
+            gsis_id = (form.get("gsis_id") or "").strip()
+            text = (form.get("text") or "").strip()
+            handle = (form.get("source_handle") or "GM Tweet Drop").strip()
+            url = (form.get("source_url") or "").strip()
+            status_hint = (form.get("status_hint") or "").strip()
+            agent_ov = (form.get("agent_override") or "").strip()
+            ret_raw = (form.get("return_week") or "").strip()
+            ret_wk = int(ret_raw) if ret_raw.isdigit() else None
+            ppg_raw = (form.get("ppg_delta_pct") or "").strip()
+            try:
+                ppg_d = float(ppg_raw) if ppg_raw != "" else None
+            except ValueError:
+                ppg_d = None
+            if gsis_id and text:
+                intel_mod.ingest_manual_intel(
+                    gsis_id=gsis_id,
+                    text=text,
+                    source_handle=handle,
+                    source_url=url,
+                    status_hint=status_hint,
+                    return_week=ret_wk,
+                    ppg_delta_pct=ppg_d,
+                    agent_override=agent_ov,
+                )
+        elif path == "/api/intel/override":
+            gsis_id = (form.get("gsis_id") or "").strip()
+            if gsis_id:
+                clear = (form.get("clear") or "").strip() == "1"
+                ret_raw = (form.get("return_week_override") or "").strip()
+                ret_wk = int(ret_raw) if ret_raw.isdigit() else None
+                ppg_raw = (form.get("ros_ppg_delta_pct") or "").strip()
+                rec_raw = (form.get("year1_recovery_pct") or "").strip()
+                try:
+                    ppg_d = float(ppg_raw) if ppg_raw != "" else None
+                except ValueError:
+                    ppg_d = None
+                try:
+                    rec_d = float(rec_raw) if rec_raw != "" else None
+                except ValueError:
+                    rec_d = None
+                intel_mod.set_player_override(
+                    gsis_id=gsis_id,
+                    status_override=(form.get("status_override") or "").strip(),
+                    return_week_override=ret_wk,
+                    ros_ppg_delta_pct=ppg_d,
+                    year1_recovery_pct=rec_d,
+                    note=(form.get("note") or "").strip(),
+                    clear=clear,
+                )
+        elif path == "/api/intel/toggle":
+            ev_id = (form.get("event_id") or "").strip()
+            active = (form.get("active") or "1").strip() == "1"
+            if ev_id:
+                intel_mod.toggle_intel_event(ev_id, active)
+        elif path == "/api/intel/sync":
+            intel_mod.sync_all_feeds(force_sleeper_download=True)
+        elif path == "/api/intel/settings":
+            tok = (form.get("x_bearer_token") or "").strip()
+            handles_raw = (form.get("x_handles") or "").strip()
+            handles = [x.strip() for x in handles_raw.split(",") if x.strip()] if handles_raw else None
+            intel_mod.set_x_settings(bearer_token=(tok if tok else None), handles=handles)
+            if tok:
+                intel_mod.sync_x_api_tweets()
+
+        self.redirect(return_to)
 
     def post_guest_connect(self, form):
         """One-click live session + Sleeper league connect for instant walkthroughs."""
@@ -2719,8 +2847,10 @@ def ensure_engine_data():
 
 
 def prewarm_caches():
-    """Pre-load 2026 stats, player meta, schedule, Sleeper index, and baseline valuations into RAM."""
+    """Pre-load 2026 stats, player meta, schedule, Sleeper index, intel store, headshots, and baseline valuations."""
     try:
+        from razzle import intel as intel_mod
+        from razzle.headshots import prefetch_headshots_for_players
         from razzle.player_data import load_engine_details, load_nfl_schedule, load_player_meta
         from razzle.valuation import compute_valuations
 
@@ -2735,8 +2865,17 @@ def prewarm_caches():
             sidx = load_sleeper_index()
         except Exception:
             sidx = None
-        compute_valuations(sleeper_index=sidx)
-        print("MacBook RAM cache warm (all NFL seasons, 2026 W1-13, bios, schedule, baseline valuations).", flush=True)
+        intel_mod.start_background_poller(600)
+        val_u = compute_valuations(sleeper_index=sidx)
+        print("MacBook RAM cache warm (all NFL seasons, 2026 W1-13, bios, schedule, intel store, baseline valuations).", flush=True)
+        # Warm top 240 NFL skill headshots on disk in background so phone tear sheets load photos instantly
+        top_players = sorted(
+            (val_u.get("players") or {}).values(),
+            key=lambda p: (-(p.get("marketValue") or 0), -(p.get("intrinsicValue") or 0)),
+        )[:240]
+        fetched = prefetch_headshots_for_players(top_players, max_workers=8)
+        if fetched:
+            print(f"Prefetched {fetched} new player headshots to local MacBook cache.", flush=True)
     except Exception as exc:
         print(f"Prewarm note: {exc}", flush=True)
 

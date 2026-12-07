@@ -41,6 +41,13 @@ class PlayerSheetContext:
     staff_notes: list[dict[str, str]] = field(default_factory=list)
     active_nudge_pct: float = 0.0
     thesis_summary: list[str] = field(default_factory=list)
+    headshot_url: str = ""
+    jersey_number: str = ""
+    val_mode: str = "dynasty"
+    view_mode: str = "sheet"
+    intel_summary: dict[str, Any] = field(default_factory=dict)
+    team_ripples: list[dict[str, Any]] = field(default_factory=list)
+    poller_status: dict[str, Any] = field(default_factory=dict)
     source_url: str = ""
     notes: list[str] = field(default_factory=list)
 
@@ -181,33 +188,38 @@ def weekly_actuals_chart(
     live_ppg: float | None = None,
     live_sd: float | None = None,
     upcoming_weeks: list[int] | None = None,
+    week_play_probs: dict[str, float] | None = None,
 ) -> list[dict]:
     actual_by_week = {int(row["week"]): row for row in (game_log or [])}
     eng_by_week = {int(row["week"]): row for row in (engine_weekly or [])}
-    latest_played = max(actual_by_week.keys(), default=0)
-    forecast_start = max(projection_week, latest_played + 1)
+    forecast_start = max(14, int(projection_week or 14))
     future_wks = upcoming_weeks if upcoming_weeks is not None else list(range(forecast_start, 18))
-    all_weeks = sorted(set(actual_by_week.keys()) | set(future_wks))
+    all_weeks = sorted(set(range(1, forecast_start)) | set(actual_by_week.keys()) | set(future_wks))
+    probs_map = week_play_probs or {}
     points = []
     for wk in all_weeks:
         act = actual_by_week.get(wk) or {}
         eng = eng_by_week.get(wk) or {}
         is_future = wk >= forecast_start and act.get("ppr") is None
+        is_dnp = (wk < forecast_start) and (act.get("ppr") is None)
+        play_prob = float(probs_map.get(str(wk), 1.0)) if is_future else (0.0 if is_dnp else 1.0)
         proj_val = None
         sd_val = None
         if is_future:
-            # Blend live thesis PPG with matchup adjustment from engine when available
-            if live_ppg is not None:
+            if play_prob <= 0.01:
+                proj_val = 0.0
+                sd_val = 0.0
+            elif live_ppg is not None:
                 mult = 1.0
                 if eng.get("mean") and eng_by_week:
                     avg_eng = sum(float(r.get("mean") or 0) for r in eng_by_week.values()) / max(1, len(eng_by_week))
                     if avg_eng > 0.5:
                         mult = max(0.80, min(1.22, float(eng["mean"]) / avg_eng))
-                proj_val = round(live_ppg * mult, 1)
-                sd_val = round(live_sd if live_sd is not None else float(eng.get("sd") or live_ppg * 0.4), 1)
+                proj_val = round(live_ppg * mult * play_prob, 1)
+                sd_val = round((live_sd if live_sd is not None else float(eng.get("sd") or live_ppg * 0.4)) * play_prob, 1)
             elif eng.get("mean") is not None:
-                proj_val = eng.get("mean")
-                sd_val = eng.get("sd")
+                proj_val = round(float(eng.get("mean") or 0.0) * play_prob, 1)
+                sd_val = round(float(eng.get("sd") or 0.0) * play_prob, 1)
         points.append(
             {
                 "week": wk,
@@ -217,6 +229,8 @@ def weekly_actuals_chart(
                 "floor": round(max(0.0, proj_val - sd_val), 1) if (proj_val is not None and sd_val is not None) else None,
                 "ceiling": round(proj_val + sd_val, 1) if (proj_val is not None and sd_val is not None) else None,
                 "forecast": is_future,
+                "dnp": is_dnp,
+                "playProb": round(play_prob, 2),
             }
         )
     return points

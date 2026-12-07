@@ -97,14 +97,26 @@ def player_desk_notes(
         }
     )
 
-    # 3. Dr. Dolphin — Medical / Volatility & Availability
-    inj = (bio or {}).get("injury_status") or ""
+    # 3. Dr. Dolphin — Medical / Volatility & Availability (grounded in live MacBook Intel Store)
+    bridge = val.get("valuationBridge") or {}
+    intel = val.get("intel") or {}
+    status = str(bridge.get("status") or (bio or {}).get("injury_status") or "Active")
+    body_part = str(bridge.get("bodyPart") or intel.get("bodyPart") or "")
+    avail_delta = int(bridge.get("availabilityDelta") or 0)
+    y1_rec = float(bridge.get("year1RecoveryPct") or 0.0)
+    ros_exp = float(bridge.get("rosExpectedGames") if bridge.get("rosExpectedGames") is not None else 4.0)
     sd = val.get("weeklySd") or 0
     ppg = val.get("thesisPpg") or 0
-    if inj:
-        med_body = f"Flagged {inj} on Sleeper's wire. Weekly volatility sits at ±{sd:.1f} pts around a {ppg:.1f} PPG mean — price in availability risk."
+    if status != "Active":
+        bp_txt = f" ({body_part})" if body_part else ""
+        rec_txt = f" Year+1 recovery discount: {y1_rec:+.1f}%." if y1_rec < 0 else ""
+        med_body = (
+            f"Live desk status: {status}{bp_txt} — {ros_exp:.1f}/4 expected ROS games "
+            f"({avail_delta:+,} equity impact in Valuation Bridge).{rec_txt} "
+            f"When active, weekly distribution runs {ppg:.1f} ± {sd:.1f} PPG."
+        )
     else:
-        med_body = f"Clean wire status. Weekly distribution is {ppg:.1f} ± {sd:.1f} PPG (P{radar.get('consistency', 50)} floor stability; P{radar.get('ageRunway', 50)} age runway at {val.get('age')} yrs)."
+        med_body = f"Clean wire status (4/4 expected ROS games). Weekly distribution is {ppg:.1f} ± {sd:.1f} PPG (P{radar.get('consistency', 50)} floor stability; P{radar.get('ageRunway', 50)} age runway at {val.get('age')} yrs)."
     notes.append({**STAFF_ROSTER["dolphin"], "staff": "Dr. Dolphin", "body": med_body})
 
     # 4. Bones — Diplomat / League Market & Ownership Context
