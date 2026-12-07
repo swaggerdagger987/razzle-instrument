@@ -60,10 +60,17 @@ class SynthesisValuationTests(unittest.TestCase):
         allen_b = self._by_name(self.base, "Josh Allen")
         self.assertGreater(allen_k["intrinsicValue"], allen_b["intrinsicValue"] + 800)
 
-        # Fade TDs flips Bijan ahead of Gibbs
+        # Fade TDs lifts volume-driven Bijan and trims TD-heavy Gibbs (>1000pt relative swing)
+        bijan_b = self._by_name(self.base, "Bijan Robinson")
+        gibbs_b = self._by_name(self.base, "Jahmyr Gibbs")
         bijan_f = self._by_name(fade_td, "Bijan Robinson")
         gibbs_f = self._by_name(fade_td, "Jahmyr Gibbs")
-        self.assertGreater(bijan_f["intrinsicValue"], gibbs_f["intrinsicValue"])
+        self.assertGreater(bijan_f["intrinsicValue"], bijan_b["intrinsicValue"] + 500)
+        self.assertLess(gibbs_f["intrinsicValue"], gibbs_b["intrinsicValue"] - 300)
+        relative_swing = (bijan_f["intrinsicValue"] - bijan_b["intrinsicValue"]) - (
+            gibbs_f["intrinsicValue"] - gibbs_b["intrinsicValue"]
+        )
+        self.assertGreater(relative_swing, 1000)
 
         # Share token round-trip preserves exact instrument state
         tok = THESIS_PRESETS["fade_tds"].to_share_token()

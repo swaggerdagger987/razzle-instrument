@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+
+_MEM_LOCK = threading.Lock()
+_META_CACHE: dict[str, dict[str, Any]] | None = None
+_ENG_DET_CACHE: dict[str, dict[str, Any]] | None = None
+_SCHED_CACHE: dict[int, list[dict[str, Any]]] = {}
 
 
 @dataclass
@@ -51,25 +57,64 @@ def _height_fmt(inches_raw: str | int | None) -> str:
 
 
 def load_player_meta() -> dict[str, dict[str, Any]]:
+    global _META_CACHE
+    with _MEM_LOCK:
+        if _META_CACHE is not None:
+            return _META_CACHE
     path = ROOT / "screener" / "data" / "nfl" / "player-meta.json"
-    if not path.is_file():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return payload.get("players") or {}
+    data: dict[str, dict[str, Any]] = {}
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            data = payload.get("players") or {}
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    with _MEM_LOCK:
+        _META_CACHE = data
+    return data
 
 
 def load_engine_details() -> dict[str, dict[str, Any]]:
+    global _ENG_DET_CACHE
+    with _MEM_LOCK:
+        if _ENG_DET_CACHE is not None:
+            return _ENG_DET_CACHE
     path = ROOT / "screener" / "data" / "engine" / "player-details.json"
-    if not path.is_file():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return payload.get("players") or {}
+    data: dict[str, dict[str, Any]] = {}
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            data = payload.get("players") or {}
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    with _MEM_LOCK:
+        _ENG_DET_CACHE = data
+    return data
+
+
+def load_nfl_schedule(year: int = 2026) -> list[dict[str, Any]]:
+    with _MEM_LOCK:
+        if year in _SCHED_CACHE:
+            return _SCHED_CACHE[year]
+    path = ROOT / "screener" / "data" / "nfl" / f"{year}-schedule.json"
+    rows: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            rows = payload.get("rows") or []
+        except (OSError, json.JSONDecodeError):
+            rows = []
+    with _MEM_LOCK:
+        _SCHED_CACHE[year] = rows
+    return rows
+
+
+def clear_player_data_caches() -> None:
+    global _META_CACHE, _ENG_DET_CACHE
+    with _MEM_LOCK:
+        _META_CACHE = None
+        _ENG_DET_CACHE = None
+        _SCHED_CACHE.clear()
 
 
 def engine_comps(gsis: str, pos: str, index: dict[str, dict], summary: dict[str, dict], limit: int = 6) -> list[dict]:
@@ -128,23 +173,50 @@ def game_log_for_gsis(gsis: str, year: int, week_loader: Callable[[int], dict | 
     return log
 
 
-def weekly_actuals_chart(game_log: list[dict], engine_weekly: list[dict] | None, projection_week: int) -> list[dict]:
+def weekly_actuals_chart(
+    game_log: list[dict],
+    engine_weekly: list[dict] | None,
+    projection_week: int,
+    *,
+    live_ppg: float | None = None,
+    live_sd: float | None = None,
+    upcoming_weeks: list[int] | None = None,
+) -> list[dict]:
     actual_by_week = {int(row["week"]): row for row in (game_log or [])}
     eng_by_week = {int(row["week"]): row for row in (engine_weekly or [])}
-    all_weeks = sorted(set(actual_by_week.keys()) | set(eng_by_week.keys()))
+    latest_played = max(actual_by_week.keys(), default=0)
+    forecast_start = max(projection_week, latest_played + 1)
+    future_wks = upcoming_weeks if upcoming_weeks is not None else list(range(forecast_start, 18))
+    all_weeks = sorted(set(actual_by_week.keys()) | set(future_wks))
     points = []
     for wk in all_weeks:
         act = actual_by_week.get(wk) or {}
         eng = eng_by_week.get(wk) or {}
+        is_future = wk >= forecast_start and act.get("ppr") is None
+        proj_val = None
+        sd_val = None
+        if is_future:
+            # Blend live thesis PPG with matchup adjustment from engine when available
+            if live_ppg is not None:
+                mult = 1.0
+                if eng.get("mean") and eng_by_week:
+                    avg_eng = sum(float(r.get("mean") or 0) for r in eng_by_week.values()) / max(1, len(eng_by_week))
+                    if avg_eng > 0.5:
+                        mult = max(0.80, min(1.22, float(eng["mean"]) / avg_eng))
+                proj_val = round(live_ppg * mult, 1)
+                sd_val = round(live_sd if live_sd is not None else float(eng.get("sd") or live_ppg * 0.4), 1)
+            elif eng.get("mean") is not None:
+                proj_val = eng.get("mean")
+                sd_val = eng.get("sd")
         points.append(
             {
                 "week": wk,
                 "actual": act.get("ppr"),
-                "proj": eng.get("mean"),
-                "sd": eng.get("sd"),
-                "floor": eng.get("floor"),
-                "ceiling": eng.get("ceiling"),
-                "forecast": wk >= projection_week and act.get("ppr") is None,
+                "proj": proj_val,
+                "sd": sd_val,
+                "floor": round(max(0.0, proj_val - sd_val), 1) if (proj_val is not None and sd_val is not None) else None,
+                "ceiling": round(proj_val + sd_val, 1) if (proj_val is not None and sd_val is not None) else None,
+                "forecast": is_future,
             }
         )
     return points

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Razzle shell. Stdlib only. python3 app.py serves port 8080."""
 
+import gzip
 import hashlib
 import hmac
 import html
@@ -10,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -111,8 +113,11 @@ _PLAYERS_LOCK = threading.Lock()
 _SLEEPER = None
 _CATALOG = None
 _NFL_PACKS = {}
+_NFL_WEEK_PACKS = {}
 _NFL_GSIS = {}
 _COLLEGE_PACKS = {}
+_SNAP_CACHE = {}
+_SNAP_TTL = 300
 _ENGINE_SNAPSHOT = None
 _ENGINE_LOCK = threading.Lock()
 
@@ -711,7 +716,13 @@ def fetch_matchups(league_id, weeks):
 
 
 def build_snapshot(link):
-    league_id = link["league_id"]
+    league_id = str(link["league_id"])
+    suid = str(link.get("sleeper_user_id") or "")
+    ckey = f"{league_id}|{suid}"
+    now_ts = time.time()
+    cached = _SNAP_CACHE.get(ckey)
+    if cached and (now_ts - cached[0]) < _SNAP_TTL:
+        return cached[1]
     league = sleeper_json(f"/league/{league_id}")
     rosters = sleeper_json(f"/league/{league_id}/rosters")
     users = sleeper_json(f"/league/{league_id}/users")
@@ -810,7 +821,7 @@ def build_snapshot(link):
             "share": None if shares is None else shares.get(rid),
         })
     teams.sort(key=lambda team: (-(team["pf"] or 0), team["label"]))
-    return {
+    snap = {
         "league": league,
         "names_loaded": names is not None,
         "teams": teams,
@@ -820,6 +831,8 @@ def build_snapshot(link):
         "share_note": share_note,
         "champion": champion,
     }
+    _SNAP_CACHE[ckey] = (now_ts, snap)
+    return snap
 
 
 def _safe_state():
@@ -1524,14 +1537,25 @@ def _engine_summary_for_gsis(gsis: str):
     return {**row, "__full_index__": full}
 
 
+def load_nfl_weeks(year):
+    year = int(year)
+    if year in _NFL_WEEK_PACKS:
+        return _NFL_WEEK_PACKS[year]
+    path = ROOT / "screener" / "data" / "nfl" / f"{year}-weeks.json"
+    if not path.is_file():
+        _NFL_WEEK_PACKS[year] = None
+        return None
+    with path.open(encoding="utf-8") as handle:
+        pack = json.load(handle)
+    _NFL_WEEK_PACKS[year] = pack
+    return pack
+
+
 def _week_pack_loader(year):
     def loader(y):
         if y != year:
             return None
-        path = ROOT / "screener" / "data" / "nfl" / f"{y}-weeks.json"
-        if not path.is_file():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return load_nfl_weeks(y)
     return loader
 
 
@@ -2045,9 +2069,9 @@ def thesis_cookie_header(thesis):
     return ("Set-Cookie", f"razzle_thesis={val}; SameSite=Lax; Path=/; Max-Age=2592000")
 
 
-def resolve_user_context(user, handler=None, *, need_intel=False, query=None):
+def resolve_user_context(user, handler=None, *, need_intel=False, intel_if_cached=False, query=None):
     """Return (thesis, link, snapshot, scoring, val_universe, league_intel, sidx)."""
-    from razzle.portfolio import build_league_intelligence
+    from razzle.portfolio import build_league_intelligence, get_cached_league_intelligence
     from razzle.scoring import compile_sleeper_scoring
     from razzle.valuation import compute_valuations
 
@@ -2059,7 +2083,6 @@ def resolve_user_context(user, handler=None, *, need_intel=False, query=None):
         try:
             snapshot = build_snapshot(link)
             scoring = compile_sleeper_scoring(snapshot.get("league"))
-            # Sync thesis superflex/mode defaults to connected league unless user explicitly toggled
             thesis.superflex = scoring.is_superflex
         except (SleeperError, OSError, ValueError, TypeError, KeyError):
             snapshot = None
@@ -2071,19 +2094,24 @@ def resolve_user_context(user, handler=None, *, need_intel=False, query=None):
 
     val_universe = compute_valuations(thesis, scoring, sleeper_index=sidx)
     league_intel = None
-    if need_intel and snapshot:
+    if snapshot and (need_intel or intel_if_cached):
         state = _safe_state() or {}
         cur_wk = int(state.get("week") or 13)
-        try:
-            league_intel = build_league_intelligence(
-                snapshot,
-                sidx,
+        if need_intel:
+            try:
+                league_intel = build_league_intelligence(
+                    snapshot, sidx, val_universe, current_week=cur_wk, draws=thesis.draws
+                )
+            except Exception:
+                league_intel = None
+        else:
+            league_intel = get_cached_league_intelligence(
+                str((snapshot.get("league") or {}).get("league_id") or ""),
+                snapshot.get("mine"),
                 val_universe,
                 current_week=cur_wk,
                 draws=thesis.draws,
             )
-        except Exception:
-            league_intel = None
     return thesis, link, snapshot, scoring, val_universe, league_intel, sidx
 
 
@@ -2091,10 +2119,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
+    def _maybe_gzip(self, data: bytes) -> tuple[bytes, bool]:
+        if len(data) >= 1024 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+            return gzip.compress(data, compresslevel=5), True
+        return data, False
+
     def send_html(self, code, body, extra=None):
-        data = body.encode("utf-8")
+        data, is_gz = self._maybe_gzip(body.encode("utf-8"))
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if is_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
@@ -2104,9 +2140,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def send_json(self, code, payload, extra=None):
-        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        data, is_gz = self._maybe_gzip(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if is_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
@@ -2279,7 +2318,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/player":
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(user, self, need_intel=bool(user), query=params)
+            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(
+                user, self, need_intel=False, intel_if_cached=bool(user), query=params
+            )
             self.send_html(
                 200,
                 page_player(
@@ -2618,12 +2659,17 @@ class Handler(BaseHTTPRequestHandler):
         if target is None:
             self.send_html(404, layout("Missing", "<p>That file is not here.</p>"))
             return
-        data = target.read_bytes()
+        raw = target.read_bytes()
+        data, is_gz = self._maybe_gzip(raw)
         ctype = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        if is_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "public, max-age=300")
         self.end_headers()
         self.wfile.write(data)
 
@@ -2672,11 +2718,35 @@ def ensure_engine_data():
         print("Player tear sheets need screener/data/engine/*.json from git or handoff.", flush=True)
 
 
+def prewarm_caches():
+    """Pre-load 2026 stats, player meta, schedule, Sleeper index, and baseline valuations into RAM."""
+    try:
+        from razzle.player_data import load_engine_details, load_nfl_schedule, load_player_meta
+        from razzle.valuation import compute_valuations
+
+        load_catalog()
+        for yr in sorted(nfl_catalog_years()):
+            load_nfl_pack(yr)
+        load_nfl_weeks(2026)
+        load_player_meta()
+        load_engine_details()
+        load_nfl_schedule(2026)
+        try:
+            sidx = load_sleeper_index()
+        except Exception:
+            sidx = None
+        compute_valuations(sleeper_index=sidx)
+        print("MacBook RAM cache warm (all NFL seasons, 2026 W1-13, bios, schedule, baseline valuations).", flush=True)
+    except Exception as exc:
+        print(f"Prewarm note: {exc}", flush=True)
+
+
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
     ensure_engine_data()
     with DB():
         pass
+    threading.Thread(target=prewarm_caches, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Razzle shell on http://127.0.0.1:{PORT}", flush=True)
     server.serve_forever()

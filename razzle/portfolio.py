@@ -21,6 +21,7 @@ SLEEPER_TTL = 300  # 5 minutes
 
 _LOCK = threading.Lock()
 _MEM_SLEEPER: dict[str, tuple[float, Any]] = {}
+_INTEL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def cached_sleeper_json(path: str, *, ttl: int = SLEEPER_TTL, timeout: int = 18) -> Any:
@@ -387,6 +388,22 @@ def _fetch_transactions_summary(
     return trades, activity
 
 
+def get_cached_league_intelligence(
+    league_id: str,
+    mine_ids: list[int] | None,
+    val_universe: dict[str, Any],
+    *,
+    current_week: int = 13,
+    draws: int = 2000,
+) -> dict[str, Any] | None:
+    key = f"{league_id}|{tuple(mine_ids or [])}|{id(val_universe)}|{current_week}|{draws}"
+    with _LOCK:
+        hit = _INTEL_CACHE.get(key)
+        if hit and (time.time() - hit[0]) < SLEEPER_TTL:
+            return hit[1]
+    return None
+
+
 def build_league_intelligence(
     snapshot: dict[str, Any],
     sleeper_index: dict[str, dict[str, Any]] | None,
@@ -398,6 +415,11 @@ def build_league_intelligence(
     """Build full Sleeper Portfolio Desk, Monte Carlo Odds, Bureau profiles, precedent trades, and roster flags."""
     league = snapshot.get("league") or {}
     league_id = str(league.get("league_id") or "")
+    cache_key = f"{league_id}|{tuple(snapshot.get('mine') or [])}|{id(val_universe)}|{current_week}|{draws}"
+    with _LOCK:
+        hit = _INTEL_CACHE.get(cache_key)
+        if hit and (time.time() - hit[0]) < SLEEPER_TTL:
+            return hit[1]
     scoring = compile_sleeper_scoring(league)
     market_idx = val_universe.get("marketIndex") or {}
 
@@ -624,7 +646,7 @@ def build_league_intelligence(
                     )
         targets.sort(key=lambda x: -(x["edge"] * (1.0 + x["ownerPressure"] / 200.0)))
 
-    return {
+    out = {
         "leagueId": league_id,
         "leagueName": scoring.name,
         "scoring": scoring,
@@ -637,6 +659,11 @@ def build_league_intelligence(
         "draws": draws,
         "currentWeek": current_week,
     }
+    with _LOCK:
+        if len(_INTEL_CACHE) > 20:
+            _INTEL_CACHE.clear()
+        _INTEL_CACHE[cache_key] = (time.time(), out)
+    return out
 
 
 def evaluate_trade_sandbox(

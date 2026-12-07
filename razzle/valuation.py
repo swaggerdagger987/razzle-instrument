@@ -433,7 +433,7 @@ def compute_valuations(
             num += eng_proj * w
             den += w
         if ppg26 is not None and gp26 > 0:
-            w = min(6.0, gp26) * 0.85 * w26_mult
+            w = min(13.0, gp26) * 0.85 * w26_mult
             num += ppg26 * w
             den += w
         if ppg25 is not None and gp25 > 0:

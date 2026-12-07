@@ -11,6 +11,7 @@ from razzle.player_data import (
     engine_comps,
     game_log_for_gsis,
     load_engine_details,
+    load_nfl_schedule,
     load_player_meta,
     weekly_actuals_chart,
 )
@@ -53,11 +54,31 @@ def build_nfl_skill_context(
 
     career = career_for_gsis(gsis, catalog_years, load_pack)
     game_log = game_log_for_gsis(gsis, season, week_pack_loader)
-    proj_week = 4
-    if detail:
-        proj_week = detail.get("breakdown", {}).get("week") or proj_week
-    weekly_chart = weekly_actuals_chart(game_log, (detail or {}).get("weekly"), proj_week)
+    latest_played = max((int(r["week"]) for r in game_log), default=0)
+    proj_week = min(17, latest_played + 1) if latest_played > 0 else (detail.get("breakdown", {}).get("week") if detail else 14)
+
+    # Pull real remaining schedule for this player's team (proj_week..17)
+    eff_team = (team or (season_player or {}).get("team") or bio.get("team") or "").upper()
+    sched_rows = [
+        r for r in load_nfl_schedule(season)
+        if str(r.get("team") or "").upper() == eff_team and int(r.get("week") or 0) >= proj_week
+    ]
+    sched_rows.sort(key=lambda r: int(r["week"]))
+    upcoming_weeks = [int(r["week"]) for r in sched_rows] if sched_rows else list(range(proj_week, 18))
+
+    live_ppg = float(valuation["thesisPpg"]) if valuation and valuation.get("thesisPpg") is not None else None
+    live_sd = float(valuation["weeklySd"]) if valuation and valuation.get("weeklySd") is not None else None
+    weekly_chart = weekly_actuals_chart(
+        game_log,
+        (detail or {}).get("weekly"),
+        proj_week,
+        live_ppg=live_ppg,
+        live_sd=live_sd,
+        upcoming_weeks=upcoming_weeks,
+    )
     season_chart = [{"year": r["year"], "ppr": r.get("ppr"), "gp": r.get("gp")} for r in career]
+    bio["__proj_week__"] = proj_week
+    bio["__upcoming_sched__"] = sched_rows
 
     comps = []
     if valuation and (valuation.get("pillars") or {}).get("comps", {}).get("peers"):
@@ -421,7 +442,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
     det = ctx.engine_detail or {}
     bd = det.get("breakdown") or {}
     val = ctx.valuation or {}
-    proj_week = bd.get("week") or (det.get("weekly") or [{}])[0].get("week") or 4
+    proj_week = ctx.bio.get("__proj_week__") or bd.get("week") or 14
 
     # Hero equity price = Intrinsic DCF (0..10,000 scale) with Market comparison
     intrinsic = val.get("intrinsicValue")
@@ -629,7 +650,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         val_rows += "</tbody></table>"
     else:
         val_rows = "<p class='sheet-empty'>Derived from live 2024–2026 nflverse accounting + compiled league scoring.</p>"
-    valuation_inputs = _disclosure(f"Football inputs · Bayesian model (W{proj_week})", "One click down", val_rows, opened=False)
+    valuation_inputs = _disclosure(f"Football inputs · Accounting & Model (W{proj_week})", "One click down", val_rows, opened=False)
 
     pct = det.get("percentiles") or {}
     radar = val.get("radar") or {}
@@ -675,19 +696,35 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
     risk = _section("Risk & empirical leverage", risk_body)
 
     sched_rows = ""
-    for row in det.get("upcoming") or []:
-        sched_rows += (
-            f"<tr><td>W{row['week']}</td><td>{escape(row.get('opp') or '')}</td>"
-            f"<td class='num'>{escape(_fmt_num(row.get('teamPts'), 1))}</td>"
-            f"<td class='num'>{escape(_fmt_num(row.get('yardsMult'), 3))}</td>"
-            f"<td class='num'>{escape(_fmt_num(row.get('tdMult'), 3))}</td></tr>"
-        )
+    eng_up_by_wk = {int(r["week"]): r for r in (det.get("upcoming") or []) if r.get("week") is not None}
+    live_sched = ctx.bio.get("__upcoming_sched__") or []
+    if live_sched:
+        for row in live_sched:
+            wk = int(row["week"])
+            eu = eng_up_by_wk.get(wk) or {}
+            ha = "vs " if row.get("homeSign") == 1 else "@ "
+            sched_rows += (
+                f"<tr><td>W{wk}</td><td>{ha}{escape(row.get('opponent') or '')}</td>"
+                f"<td class='num'>{escape(_fmt_num(eu.get('teamPts'), 1))}</td>"
+                f"<td class='num'>{escape(_fmt_num(eu.get('yardsMult'), 3))}</td>"
+                f"<td class='num'>{escape(_fmt_num(eu.get('tdMult'), 3))}</td></tr>"
+            )
+    else:
+        for row in det.get("upcoming") or []:
+            if int(row.get("week") or 0) < int(proj_week):
+                continue
+            sched_rows += (
+                f"<tr><td>W{row['week']}</td><td>{escape(row.get('opp') or '')}</td>"
+                f"<td class='num'>{escape(_fmt_num(row.get('teamPts'), 1))}</td>"
+                f"<td class='num'>{escape(_fmt_num(row.get('yardsMult'), 3))}</td>"
+                f"<td class='num'>{escape(_fmt_num(row.get('tdMult'), 3))}</td></tr>"
+            )
     schedule = _disclosure(
-        "Schedule & matchup",
-        "Remaining weeks",
+        f"Schedule & matchup (W{proj_week}–W17)",
+        "Remaining games",
         "<table class='sheet-table'><thead><tr><th>Wk</th><th>Opp</th><th>Team E[pts]</th>"
         "<th>Yds mult</th><th>TD mult</th></tr></thead><tbody>"
-        + (sched_rows or "<tr><td colspan='5'>No remaining schedule rows.</td></tr>")
+        + (sched_rows or "<tr><td colspan='5'>No remaining regular-season games.</td></tr>")
         + "</tbody></table>",
         opened=False,
     )

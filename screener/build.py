@@ -254,7 +254,6 @@ def add_counts(total, row):
         "rushing_fumbles_lost",
         "receiving_fumbles_lost",
         "special_teams_tds",
-        "passing_interceptions",
         "passing_2pt_conversions",
         "rushing_2pt_conversions",
         "receiving_2pt_conversions",
