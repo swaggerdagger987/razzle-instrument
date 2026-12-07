@@ -72,6 +72,8 @@ def _resolve_val(
     val_universe: dict[str, Any],
 ) -> dict[str, Any] | None:
     sid = str(sleeper_id)
+    if sid.startswith("GSIS:"):
+        return (val_universe.get("players") or {}).get(sid[5:])
     by_sid = val_universe.get("bySleeper") or {}
     if sid in by_sid:
         return by_sid[sid]
@@ -116,18 +118,27 @@ def optimal_lineup_stats(
             avail = min(1.0, intel_ratio)
         else:
             avail = 1.0
-        ppg = (float(v["thesisPpg"]) if v else 4.5) * avail
-        sd = (float(v["weeklySd"]) if v else 3.2) * (1.0 if avail > 0 else 0.0)
+        raw_ppg = round(float(v["thesisPpg"]) if v else 4.5, 2)
+        eff_ppg = round(raw_ppg * avail, 2)
+        eff_sd = round((float(v["weeklySd"]) if v else 3.2) * (1.0 if avail > 0 else 0.0), 2)
+        pl = (v.get("pillars") or {}) if v else {}
         candidates.append(
             {
                 "sleeperId": pid_s,
                 "gsisId": v["gsisId"] if v else "",
                 "name": v["name"] if v else rec.get("name") or f"id {pid_s}",
                 "pos": pos,
-                "ppg": ppg,
-                "sd": sd,
+                "slot": pos,
+                "rawPpg": raw_ppg,
+                "avail": round(avail, 2),
+                "ppg": eff_ppg,
+                "sd": eff_sd,
                 "intrinsic": v["intrinsicValue"] if v else 150,
-                "market": v["marketValue"] if v else None,
+                "comps": (pl.get("comps") or {}).get("mid") if pl else None,
+                "market": v.get("marketValue") if v else None,
+                "cost": (pl.get("cost") or {}).get("mid") if pl else None,
+                "injury": rec.get("injury_status") or (v.get("injury") or "" if v else ""),
+                "synthetic": False,
             }
         )
 
@@ -135,7 +146,7 @@ def optimal_lineup_stats(
     used: set[str] = set()
     chosen: list[dict[str, Any]] = []
 
-    def pick_slots(allowed: tuple[str, ...], count: int) -> None:
+    def pick_slots(allowed: tuple[str, ...], count: int, slot_label: str) -> None:
         picked = 0
         for c in candidates:
             if picked >= count:
@@ -143,30 +154,64 @@ def optimal_lineup_stats(
             if c["sleeperId"] in used or c["pos"] not in allowed:
                 continue
             used.add(c["sleeperId"])
-            chosen.append(c)
+            c_copy = dict(c)
+            c_copy["slot"] = slot_label
+            chosen.append(c_copy)
             picked += 1
 
     slots = scoring.starting_slots
-    pick_slots(("QB",), slots.get("QB", 1))
-    pick_slots(("RB",), slots.get("RB", 2))
-    pick_slots(("WR",), slots.get("WR", 2))
-    pick_slots(("TE",), slots.get("TE", 1))
-    pick_slots(("WR", "TE"), slots.get("REC_FLEX", 0))
-    pick_slots(("RB", "WR", "TE"), slots.get("FLEX", 1))
-    pick_slots(("QB", "RB", "WR", "TE"), slots.get("SUPER_FLEX", 0))
+    pick_slots(("QB",), slots.get("QB", 1), "QB")
+    pick_slots(("RB",), slots.get("RB", 2), "RB")
+    pick_slots(("WR",), slots.get("WR", 2), "WR")
+    pick_slots(("TE",), slots.get("TE", 1), "TE")
+    pick_slots(("WR", "TE"), slots.get("REC_FLEX", 0), "REC_FLEX")
+    pick_slots(("RB", "WR", "TE"), slots.get("FLEX", 1), "FLEX")
+    pick_slots(("QB", "RB", "WR", "TE"), slots.get("SUPER_FLEX", 0), "SUPER_FLEX")
 
-    # Add baseline contribution for K/DEF if league uses them so totals look realistic
-    extra_mu = 0.0
-    extra_var = 0.0
-    if slots.get("K", 0):
-        extra_mu += 8.2 * slots["K"]
-        extra_var += (3.8 ** 2) * slots["K"]
-    if slots.get("DEF", 0):
-        extra_mu += 7.8 * slots["DEF"]
-        extra_var += (4.5 ** 2) * slots["DEF"]
+    # Explicit K/DEF starter slots when the league uses them so sum(chosen) == (mu, sd)
+    for idx_k in range(int(slots.get("K", 0) or 0)):
+        chosen.append(
+            {
+                "sleeperId": "",
+                "gsisId": "",
+                "name": "League K Baseline" if idx_k == 0 else f"League K Baseline {idx_k + 1}",
+                "pos": "K",
+                "slot": "K",
+                "rawPpg": 8.2,
+                "avail": 1.0,
+                "ppg": 8.2,
+                "sd": 3.8,
+                "intrinsic": 0,
+                "comps": None,
+                "market": 0,
+                "cost": None,
+                "injury": "",
+                "synthetic": True,
+            }
+        )
+    for idx_d in range(int(slots.get("DEF", 0) or 0)):
+        chosen.append(
+            {
+                "sleeperId": "",
+                "gsisId": "",
+                "name": "League DEF Baseline" if idx_d == 0 else f"League DEF Baseline {idx_d + 1}",
+                "pos": "DEF",
+                "slot": "DEF",
+                "rawPpg": 7.8,
+                "avail": 1.0,
+                "ppg": 7.8,
+                "sd": 4.5,
+                "intrinsic": 0,
+                "comps": None,
+                "market": 0,
+                "cost": None,
+                "injury": "",
+                "synthetic": True,
+            }
+        )
 
-    mu = sum(c["ppg"] for c in chosen) + extra_mu
-    var = sum((c["sd"] ** 2) for c in chosen) + extra_var
+    mu = sum(c["ppg"] for c in chosen)
+    var = sum((c["sd"] ** 2) for c in chosen)
     return round(mu, 2), round(math.sqrt(max(16.0, var)), 2), chosen
 
 
@@ -527,12 +572,120 @@ def get_cached_league_intelligence(
     current_week: int = 13,
     draws: int = 2000,
 ) -> dict[str, Any] | None:
-    key = f"{league_id}|{tuple(mine_ids or [])}|{id(val_universe)}|{current_week}|{draws}"
+    prefix = f"{league_id}|{tuple(mine_ids or [])}|{id(val_universe)}|{current_week}|{draws}"
+    now_ts = time.time()
     with _LOCK:
-        hit = _INTEL_CACHE.get(key)
-        if hit and (time.time() - hit[0]) < SLEEPER_TTL:
-            return hit[1]
+        for k, (ts, val) in _INTEL_CACHE.items():
+            if k == prefix or k.startswith(prefix + "|"):
+                if (now_ts - ts) < SLEEPER_TTL:
+                    return val
     return None
+
+
+def _score_team_roster(
+    pids: list[str],
+    *,
+    scoring: LeagueScoring,
+    sleeper_index: dict[str, dict[str, Any]] | None,
+    val_universe: dict[str, Any],
+    reserve_ids: set[str],
+    taxi_ids: set[str],
+    picks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute optimal lineup projection, auditable per-player asset table, and equity totals."""
+    mu, sd, opt_starters = optimal_lineup_stats(
+        pids, scoring, sleeper_index, val_universe, reserve_ids=reserve_ids
+    )
+    starter_map = {s["sleeperId"]: s for s in opt_starters if s.get("sleeperId")}
+    player_intrinsic = 0
+    player_market = 0
+    pos_intrinsic: dict[str, int] = {"QB": 0, "RB": 0, "WR": 0, "TE": 0}
+    ages: list[float] = []
+    assets: list[dict[str, Any]] = []
+    seen_pid: set[str] = set()
+
+    for pid in pids:
+        pid_s = str(pid)
+        if pid_s in seen_pid:
+            continue
+        seen_pid.add(pid_s)
+        v = _resolve_val(pid_s, sleeper_index, val_universe)
+        srec = (sleeper_index or {}).get(pid_s) or {}
+        if not v:
+            continue
+        iv = int(v["intrinsicValue"])
+        mv = int(v["marketValue"]) if v.get("marketValue") else 0
+        player_intrinsic += iv
+        player_market += mv
+        if v["pos"] in pos_intrinsic:
+            pos_intrinsic[v["pos"]] += iv
+        if v.get("age"):
+            ages.append(float(v["age"]))
+
+        st_row = starter_map.get(pid_s)
+        if st_row:
+            slot_tag = "STARTER"
+            opt_slot = st_row["slot"]
+            avail = st_row["avail"]
+            eff_ppg = st_row["ppg"]
+            eff_sd = st_row["sd"]
+        else:
+            slot_tag = "IR" if pid_s in reserve_ids else ("TAXI" if pid_s in taxi_ids else "BENCH")
+            opt_slot = ""
+            inj_s = str(srec.get("injury_status") or "").lower()
+            intel_r = float(v.get("rosAvailabilityRatio") if v.get("rosAvailabilityRatio") is not None else 1.0)
+            avail = 0.0 if (pid_s in reserve_ids or inj_s in ("out", "ir", "pup", "sus") or intel_r <= 0.05) else round(intel_r, 2)
+            eff_ppg = round(float(v["thesisPpg"]) * avail, 2)
+            eff_sd = round(float(v["weeklySd"]) * (1.0 if avail > 0 else 0.0), 2)
+
+        pl = v.get("pillars") or {}
+        assets.append(
+            {
+                "sleeperId": pid_s,
+                "gsisId": v["gsisId"],
+                "name": v["name"],
+                "pos": v["pos"],
+                "team": v["team"],
+                "age": v["age"],
+                "slotTag": slot_tag,
+                "optSlot": opt_slot,
+                "rawPpg": round(float(v["thesisPpg"]), 2),
+                "avail": round(avail, 2),
+                "effPpg": eff_ppg,
+                "sd": eff_sd,
+                "intrinsic": iv,
+                "comps": (pl.get("comps") or {}).get("mid"),
+                "market": v.get("marketValue"),
+                "cost": (pl.get("cost") or {}).get("mid"),
+                "mispricing": v.get("mispricing"),
+                "mispricingPct": v.get("mispricingPct"),
+                "signal": v.get("signal"),
+                "ppg": round(float(v["thesisPpg"]), 2),
+                "injury": srec.get("injury_status") or (v.get("injury") or ""),
+            }
+        )
+
+    role_order = {"STARTER": 0, "BENCH": 1, "TAXI": 2, "IR": 3}
+    assets.sort(key=lambda x: (role_order.get(x["slotTag"], 9), -x["intrinsic"]))
+    picks_val = sum(int(p.get("value") or 0) for p in picks)
+    pos_intrinsic["PICK"] = picks_val
+    tot_intrinsic = player_intrinsic + picks_val
+    tot_market = player_market + picks_val
+    avg_age = round(sum(ages) / len(ages), 1) if ages else 26.0
+    return {
+        "mu": mu,
+        "sd": sd,
+        "optStarters": opt_starters,
+        "assets": assets,
+        "playerIntrinsic": player_intrinsic,
+        "playerMarket": player_market,
+        "picksValue": picks_val,
+        "intrinsicValue": tot_intrinsic,
+        "marketValue": tot_market,
+        "netEdge": tot_intrinsic - tot_market,
+        "posIntrinsic": pos_intrinsic,
+        "avgAge": avg_age,
+    }
 
 
 def build_league_intelligence(
@@ -602,50 +755,29 @@ def build_league_intelligence(
         ties = int(team["ties"]) if team.get("ties") is not None else (int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0)
         pf = float(team.get("pf") or 0.0)
         reserve_ids = [str(x) for x in (team.get("reserve_ids") or []) if x]
+        taxi_ids = [str(x) for x in (team.get("taxi_ids") or []) if x]
 
         all_entries = (team.get("starters") or []) + (team.get("bench") or [])
         pids = [str(e[0]) for e in all_entries if isinstance(e, tuple) and e[0]]
 
-        mu, sd, opt_starters = optimal_lineup_stats(
-            pids, scoring, sleeper_index, val_universe, reserve_ids=set(reserve_ids)
+        team_picks = pick_counts.get(rid, [])
+        scored = _score_team_roster(
+            pids,
+            scoring=scoring,
+            sleeper_index=sleeper_index,
+            val_universe=val_universe,
+            reserve_ids=set(reserve_ids),
+            taxi_ids=set(taxi_ids),
+            picks=team_picks,
         )
-
-        # Portfolio Valuation (Players + Future Picks)
-        player_intrinsic = 0
-        player_market = 0
-        ages = []
-        assets = []
-        for pid in pids:
-            v = _resolve_val(pid, sleeper_index, val_universe)
-            srec = (sleeper_index or {}).get(pid) or {}
-            if v:
-                player_intrinsic += int(v["intrinsicValue"])
-                if v.get("marketValue"):
-                    player_market += int(v["marketValue"])
-                if v.get("age"):
-                    ages.append(float(v["age"]))
-                assets.append(
-                    {
-                        "sleeperId": pid,
-                        "gsisId": v["gsisId"],
-                        "name": v["name"],
-                        "pos": v["pos"],
-                        "team": v["team"],
-                        "age": v["age"],
-                        "intrinsic": v["intrinsicValue"],
-                        "market": v.get("marketValue"),
-                        "mispricing": v.get("mispricing"),
-                        "mispricingPct": v.get("mispricingPct"),
-                        "signal": v.get("signal"),
-                        "ppg": v["thesisPpg"],
-                        "injury": srec.get("injury_status") or "",
-                    }
-                )
-        assets.sort(key=lambda x: -x["intrinsic"])
-        picks_val = sum(p["value"] for p in pick_counts.get(rid, []))
-        tot_intrinsic = player_intrinsic + picks_val
-        tot_market = player_market + picks_val
-        avg_age = round(sum(ages) / len(ages), 1) if ages else 26.0
+        mu = scored["mu"]
+        sd = scored["sd"]
+        opt_starters = scored["optStarters"]
+        assets = scored["assets"]
+        picks_val = scored["picksValue"]
+        tot_intrinsic = scored["intrinsicValue"]
+        tot_market = scored["marketValue"]
+        avg_age = scored["avgAge"]
 
         act = activity.get(rid, {"trades": 0, "waivers": 0})
         games_played = max(1.0, wins + losses + ties)
@@ -685,9 +817,13 @@ def build_league_intelligence(
                 "optStarters": opt_starters,
                 "playerIds": pids,
                 "reserveIds": reserve_ids,
+                "taxiIds": taxi_ids,
                 "assets": assets,
-                "picks": pick_counts.get(rid, []),
+                "picks": team_picks,
                 "picksValue": picks_val,
+                "playerIntrinsic": scored["playerIntrinsic"],
+                "playerMarket": scored["playerMarket"],
+                "posIntrinsic": scored["posIntrinsic"],
                 "intrinsicValue": tot_intrinsic,
                 "marketValue": tot_market,
                 "netEdge": tot_intrinsic - tot_market,
@@ -984,4 +1120,239 @@ def evaluate_trade_sandbox(
         "deltaComps": tot_b["comps"] - tot_a["comps"],
         "deltaCost": tot_b["cost"] - tot_a["cost"],
         "oddsDeltas": odds_deltas,
+    }
+
+
+def simulate_league_moves(
+    league_intel: dict[str, Any],
+    moves: list[dict[str, Any]],
+    val_universe: dict[str, Any],
+    sleeper_index: dict[str, dict[str, Any]] | None = None,
+    *,
+    draws: int = 2000,
+) -> dict[str, Any]:
+    """Apply arbitrary player/pick moves across any teams/waivers and re-run league Monte Carlo."""
+    scoring: LeagueScoring = league_intel["scoring"]
+    market_idx = val_universe.get("marketIndex") or {}
+    orig_teams = league_intel.get("teams") or []
+    by_rid = {int(t["roster_id"]): t for t in orig_teams}
+
+    state_pids: dict[int, list[str]] = {rid: list(t.get("playerIds") or []) for rid, t in by_rid.items()}
+    state_res: dict[int, set[str]] = {rid: set(t.get("reserveIds") or []) for rid, t in by_rid.items()}
+    state_taxi: dict[int, set[str]] = {rid: set(t.get("taxiIds") or []) for rid, t in by_rid.items()}
+    state_picks: dict[int, list[dict[str, Any]]] = {rid: [dict(p) for p in (t.get("picks") or [])] for rid, t in by_rid.items()}
+    touched_rids: set[int] = set()
+    applied_count = 0
+
+    for mv in moves or []:
+        if not isinstance(mv, dict):
+            continue
+        kind = str(mv.get("kind") or "player")
+        try:
+            from_rid = int(mv.get("fromRid") or 0)
+            to_rid = int(mv.get("toRid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if from_rid == to_rid:
+            continue
+
+        if kind == "pick":
+            label = str(mv.get("label") or "").strip()
+            season = str(mv.get("season") or "")
+            rnd = int(mv.get("round") or 0)
+            moved_pick = None
+            if from_rid in state_picks:
+                for idx_p, pk in enumerate(state_picks[from_rid]):
+                    if (label and pk.get("label") == label) or (
+                        season and rnd and str(pk.get("season")) == season and int(pk.get("round") or 0) == rnd
+                    ):
+                        moved_pick = state_picks[from_rid].pop(idx_p)
+                        touched_rids.add(from_rid)
+                        break
+            elif from_rid == 0 and season and rnd:
+                pv = pick_market_value(market_idx, season, rnd, "Mid")
+                moved_pick = {"season": season, "round": rnd, "label": label or f"{season} Rd {rnd}", "value": pv}
+            if moved_pick is not None:
+                applied_count += 1
+                if to_rid in state_picks:
+                    state_picks[to_rid].append(moved_pick)
+                    touched_rids.add(to_rid)
+        else:
+            sid = str(mv.get("sleeperId") or "").strip()
+            gid = str(mv.get("gsisId") or "").strip()
+            pid_key = sid or (f"GSIS:{gid}" if gid else "")
+            if not pid_key:
+                # Resolve via gsis lookup if only gsisId or name provided
+                continue
+            aliases = {x for x in (sid, gid, f"GSIS:{gid}" if gid else "") if x}
+            if from_rid in state_pids:
+                before_len = len(state_pids[from_rid])
+                state_pids[from_rid] = [p for p in state_pids[from_rid] if p not in aliases]
+                state_res[from_rid] -= aliases
+                state_taxi[from_rid] -= aliases
+                if len(state_pids[from_rid]) != before_len:
+                    touched_rids.add(from_rid)
+            if to_rid in state_pids:
+                if not any(p in aliases for p in state_pids[to_rid]):
+                    state_pids[to_rid].append(pid_key)
+                touched_rids.add(to_rid)
+            elif to_rid == 0 and from_rid in by_rid:
+                pass
+            applied_count += 1
+
+    mod_teams_in = []
+    scored_by_rid: dict[int, dict[str, Any]] = {}
+    for t in orig_teams:
+        rid = int(t["roster_id"])
+        sc_res = _score_team_roster(
+            state_pids[rid],
+            scoring=scoring,
+            sleeper_index=sleeper_index,
+            val_universe=val_universe,
+            reserve_ids=state_res[rid],
+            taxi_ids=state_taxi[rid],
+            picks=state_picks[rid],
+        )
+        scored_by_rid[rid] = sc_res
+        mod_teams_in.append({**t, "weeklyMu": sc_res["mu"], "weeklySd": sc_res["sd"]})
+
+    after_odds = simulate_league_odds(
+        mod_teams_in,
+        remaining_matchups=league_intel.get("remainingSchedule") or [],
+        playoff_teams=scoring.playoff_teams,
+        league_average_match=scoring.league_average_match,
+        playoff_seed_type=scoring.playoff_seed_type,
+        live_week_overrides=league_intel.get("liveWeekOverrides"),
+        draws=draws,
+    )
+
+    sim_teams: list[dict[str, Any]] = []
+    for t in orig_teams:
+        rid = int(t["roster_id"])
+        sc_res = scored_by_rid[rid]
+        aft = after_odds.get(rid, {})
+        aft_title = float(aft.get("titlePct", t["titlePct"]))
+        aft_playoff = float(aft.get("playoffPct", t["playoffPct"]))
+        aft_bye = float(aft.get("byePct", t.get("byePct", 0.0)))
+        aft_expw = float(aft.get("expWins", t["expWins"]))
+
+        old_starter_keys = {s.get("gsisId") or s.get("sleeperId") or s["name"] for s in (t.get("optStarters") or []) if not s.get("synthetic")}
+        new_starter_keys = {s.get("gsisId") or s.get("sleeperId") or s["name"] for s in sc_res["optStarters"] if not s.get("synthetic")}
+        added_starters = [
+            f"{s['slot']}: {s['name']} ({s['ppg']:.1f})"
+            for s in sc_res["optStarters"]
+            if (not s.get("synthetic")) and (s.get("gsisId") or s.get("sleeperId") or s["name"]) not in old_starter_keys
+        ]
+        dropped_starters = [
+            f"{s['slot']}: {s['name']} ({s['ppg']:.1f})"
+            for s in (t.get("optStarters") or [])
+            if (not s.get("synthetic")) and (s.get("gsisId") or s.get("sleeperId") or s["name"]) not in new_starter_keys
+        ]
+
+        sim_teams.append(
+            {
+                "roster_id": rid,
+                "label": t["label"],
+                "isMine": t["isMine"],
+                "record": t["record"],
+                "h2hRecord": t.get("h2hRecord"),
+                "medianRecord": t.get("medianRecord"),
+                "pf": t["pf"],
+                "archetype": t["archetype"],
+                "pressure": t["pressure"],
+                "pressureTier": t["pressureTier"],
+                "beforeTitle": t["titlePct"],
+                "afterTitle": aft_title,
+                "deltaTitle": round(aft_title - t["titlePct"], 1),
+                "beforePlayoff": t["playoffPct"],
+                "afterPlayoff": aft_playoff,
+                "deltaPlayoff": round(aft_playoff - t["playoffPct"], 1),
+                "beforeBye": t.get("byePct", 0.0),
+                "afterBye": aft_bye,
+                "deltaBye": round(aft_bye - t.get("byePct", 0.0), 1),
+                "beforeExpWins": t["expWins"],
+                "afterExpWins": aft_expw,
+                "deltaExpWins": round(aft_expw - t["expWins"], 1),
+                "beforeMu": t["weeklyMu"],
+                "afterMu": sc_res["mu"],
+                "deltaMu": round(sc_res["mu"] - t["weeklyMu"], 2),
+                "beforeSd": t["weeklySd"],
+                "afterSd": sc_res["sd"],
+                "beforeIntrinsic": t["intrinsicValue"],
+                "afterIntrinsic": sc_res["intrinsicValue"],
+                "deltaIntrinsic": sc_res["intrinsicValue"] - t["intrinsicValue"],
+                "beforeMarket": t["marketValue"],
+                "afterMarket": sc_res["marketValue"],
+                "deltaMarket": sc_res["marketValue"] - t["marketValue"],
+                "playerIntrinsic": sc_res["playerIntrinsic"],
+                "playerMarket": sc_res["playerMarket"],
+                "picksValue": sc_res["picksValue"],
+                "posIntrinsic": sc_res["posIntrinsic"],
+                "optStarters": sc_res["optStarters"],
+                "assets": sc_res["assets"],
+                "picks": state_picks[rid],
+                "addedStarters": added_starters,
+                "droppedStarters": dropped_starters,
+                "touched": rid in touched_rids,
+            }
+        )
+
+    sim_teams.sort(key=lambda x: (-x["afterTitle"], -x["afterPlayoff"], -x["afterIntrinsic"]))
+
+    # Grounded staff verdict (zero AI/LLM/chatbot copy)
+    verdict: list[dict[str, str]] = []
+    if touched_rids:
+        touched_list = [x for x in sim_teams if x["touched"]]
+        biggest_title = max(touched_list, key=lambda x: x["deltaTitle"])
+        biggest_eq = max(touched_list, key=lambda x: x["deltaIntrinsic"])
+        fmt_note = " Dual-win Median scoring magnifies every +PPG starter bump." if scoring.league_average_match else ""
+        verdict.append(
+            {
+                "staff": "Razzle",
+                "tone": "razzle",
+                "body": (
+                    f"{biggest_title['label']} gains the sharpest championship push ({biggest_title['beforeTitle']:.1f}% → "
+                    f"{biggest_title['afterTitle']:.1f}%, {biggest_title['deltaTitle']:+.1f} pp) across {applied_count} staged move(s).{fmt_note}"
+                ),
+            }
+        )
+        verdict.append(
+            {
+                "staff": "Octo",
+                "tone": "octo",
+                "body": (
+                    f"Net DCF shift leader: {biggest_eq['label']} ({biggest_eq['deltaIntrinsic']:+,} Intrinsic, "
+                    f"{biggest_eq['deltaMarket']:+,} Market, {biggest_eq['deltaMu']:+.1f} starter PPG)."
+                ),
+            }
+        )
+        rivals = [x for x in touched_list if not x["isMine"]]
+        if rivals:
+            r0 = max(rivals, key=lambda x: x["pressure"])
+            verdict.append(
+                {
+                    "staff": "Bones",
+                    "tone": "bones",
+                    "body": f"{r0['label']} sits at {r0['pressure']}/100 pressure ({r0['archetype']}) — {r0['deltaPlayoff']:+.1f} pp playoff swing under these moves.",
+                }
+            )
+    else:
+        verdict.append(
+            {
+                "staff": "Razzle",
+                "tone": "razzle",
+                "body": "Move players, draft picks, or waivers between any teams below to see live lineup math and championship odds shift.",
+            }
+        )
+
+    return {
+        "leagueId": league_intel["leagueId"],
+        "leagueName": league_intel["leagueName"],
+        "formatBadge": scoring.format_badge,
+        "isDynasty": scoring.is_dynasty,
+        "leagueAverageMatch": scoring.league_average_match,
+        "movesApplied": applied_count,
+        "movedTeamRids": sorted(touched_rids),
+        "teams": sim_teams,
+        "verdict": verdict,
     }

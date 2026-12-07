@@ -1001,16 +1001,24 @@ def shell_nav(user, active=None, thesis=None):
         t_name = t_name[:20] + "…"
     model_btn = f'<button type="button" class="nav-model-btn" data-open-drawer title="Open 8-Lever Valuation Instrument">⚙ {h(t_name)}</button>'
     theme_btn = '<button type="button" class="theme-btn" data-theme-toggle title="Toggle Sand / Espresso theme">☾ Espresso</button>'
+    search_box = (
+        '<div class="rz-picker nav-search" data-player-picker data-picker-mode="navigate">'
+        '<input type="search" class="rz-picker-input nav-search-input" autocomplete="off" '
+        'placeholder="Find player (/)…" aria-label="Search NFL players">'
+        '</div>'
+    )
 
     if not user:
         return (
             '<nav class="rooms" aria-label="Rooms">'
             '<div class="room-tabs">'
             + item("/screener/", "Screener", "screener")
-            + item("/lab", "Lab", "lab")
+            + item("/lab", "Player Lab", "lab")
+            + item("/league-lab", "League Lab", "league-lab")
             + item("/trade", "Trade", "trade")
             + "</div>"
             '<div class="nav-utils">'
+            + search_box
             + model_btn
             + theme_btn
             + item("/login", "Sign in", "signin")
@@ -1022,11 +1030,13 @@ def shell_nav(user, active=None, thesis=None):
         '<div class="room-tabs">'
         + item("/home", "Home", "home")
         + item("/screener/", "Screener", "screener")
-        + item("/lab", "Lab", "lab")
+        + item("/lab", "Player Lab", "lab")
+        + item("/league-lab", "League Lab", "league-lab")
         + item("/trade", "Trade", "trade")
         + item("/war-room", "War Room", "war")
         + "</div>"
         '<div class="nav-utils">'
+        + search_box
         + model_btn
         + theme_btn
         + '<form method="post" action="/logout" style="margin:0;"><button type="submit" class="nav-ghost">Sign out</button></form>'
@@ -1034,7 +1044,7 @@ def shell_nav(user, active=None, thesis=None):
     )
 
 
-def layout(title, body, *, user=None, war=False, active=None, tagline=None, page="", extra_head="", thesis=None, return_to="/home"):
+def layout(title, body, *, user=None, war=False, active=None, tagline=None, page="", extra_head="", extra_scripts="", thesis=None, return_to="/home"):
     from razzle.thesis import UserThesis
     from razzle.views import render_model_drawer
 
@@ -1072,6 +1082,7 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 </main>
 {drawer_html}
 <script src="/design/razzle.js"></script>
+{extra_scripts}
 </body>
 </html>
 """
@@ -2129,6 +2140,18 @@ def read_form(handler):
     return {key: values[0] for key, values in parsed.items() if values}
 
 
+def read_json_body(handler):
+    length = int(handler.headers.get("Content-Length") or 0)
+    if length < 0 or length > 200_000:
+        return None
+    raw = handler.rfile.read(length).decode("utf-8", errors="replace")
+    try:
+        data = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def get_link(user_id):
     with DB() as conn:
         row = conn.execute("SELECT * FROM sleeper_links WHERE user_id = ?", (user_id,)).fetchone()
@@ -2317,6 +2340,69 @@ class Handler(BaseHTTPRequestHandler):
 
             self.send_json(200, get_poller_status())
             return
+        if path == "/api/players/search.json":
+            from razzle.market import pick_market_value
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
+                user, self, need_intel=False, intel_if_cached=bool(user), query=params
+            )
+            owner_map = {}
+            if intel and intel.get("teams"):
+                for t in intel["teams"]:
+                    rid = int(t["roster_id"])
+                    lbl = t["label"]
+                    for a in t.get("assets") or []:
+                        if a.get("gsisId"):
+                            owner_map[a["gsisId"]] = (rid, lbl)
+            players_out = []
+            for p in sorted((val_u.get("players") or {}).values(), key=lambda x: -x["intrinsicValue"]):
+                gid = p["gsisId"]
+                own = owner_map.get(gid)
+                pl = p.get("pillars") or {}
+                players_out.append(
+                    {
+                        "gsisId": gid,
+                        "sleeperId": p.get("sleeperId") or "",
+                        "name": p["name"],
+                        "pos": p["pos"],
+                        "team": p["team"],
+                        "age": p["age"],
+                        "ppg": p["thesisPpg"],
+                        "sd": p["weeklySd"],
+                        "intrinsic": p["intrinsicValue"],
+                        "comps": (pl.get("comps") or {}).get("mid"),
+                        "market": p.get("marketValue"),
+                        "cost": (pl.get("cost") or {}).get("mid"),
+                        "injury": p.get("injury") or "",
+                        "ownerRid": own[0] if own else 0,
+                        "ownerLabel": own[1] if own else ("Free Agent" if intel else ""),
+                    }
+                )
+            mkt_idx = val_u.get("marketIndex") or {}
+            picks_out = []
+            for key, lbl, yr, rnd, tier in (
+                ("PICK:2027:1:Early", "2027 1st (Early)", "2027", 1, "Early"),
+                ("PICK:2027:1:Mid", "2027 1st (Mid)", "2027", 1, "Mid"),
+                ("PICK:2027:1:Late", "2027 1st (Late)", "2027", 1, "Late"),
+                ("PICK:2027:2:Early", "2027 2nd (Early)", "2027", 2, "Early"),
+                ("PICK:2027:2:Mid", "2027 2nd (Mid)", "2027", 2, "Mid"),
+                ("PICK:2027:3:Mid", "2027 3rd (Mid)", "2027", 3, "Mid"),
+                ("PICK:2028:1:Mid", "2028 1st (Mid)", "2028", 1, "Mid"),
+                ("PICK:2028:2:Mid", "2028 2nd (Mid)", "2028", 2, "Mid"),
+            ):
+                picks_out.append({"key": key, "label": lbl, "value": pick_market_value(mkt_idx, yr, rnd, tier)})
+            self.send_json(
+                200,
+                {
+                    "isDynasty": val_u.get("mode") == "dynasty",
+                    "leagueConnected": bool(intel),
+                    "players": players_out,
+                    "picks": picks_out,
+                },
+            )
+            return
         if path == "/favicon.ico":
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
@@ -2493,6 +2579,30 @@ class Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
+        if path == "/league-lab":
+            from razzle.league_lab import render_league_lab_page
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
+                user, self, need_intel=bool(user), query=params
+            )
+            body = render_league_lab_page(intel, val_u, thesis.active_summary(), h, query=params)
+            self.send_html(
+                200,
+                layout(
+                    "League Lab",
+                    body,
+                    user=user,
+                    active="league-lab",
+                    page="page-league-lab",
+                    extra_head='<link rel="stylesheet" href="/player.css">',
+                    extra_scripts='<script src="/design/league-lab.js"></script>',
+                    thesis=thesis,
+                    return_to="/league-lab",
+                ),
+            )
+            return
         if path == "/war-room":
             if not user:
                 self.redirect("/login")
@@ -2504,11 +2614,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        user = current_user(self)
+        if path == "/api/league-lab/simulate":
+            from razzle.portfolio import simulate_league_moves
+
+            if not user:
+                self.send_json(401, {"error": "Sign in or launch a league first."})
+                return
+            payload = read_json_body(self)
+            if payload is None:
+                self.send_json(400, {"error": "Invalid JSON simulation request."})
+                return
+            thesis, _link, _snap, _sc, val_u, intel, sidx = resolve_user_context(user, self, need_intel=True)
+            if not intel:
+                self.send_json(400, {"error": "Connect a Sleeper league to run League Lab simulations."})
+                return
+            moves = payload.get("moves") or []
+            sim_res = simulate_league_moves(intel, moves, val_u, sidx, draws=thesis.draws)
+            self.send_json(200, sim_res)
+            return
         form = read_form(self)
         if form is None:
             self.send_html(400, layout("Razzle", "<p>That form is too large.</p>"))
             return
-        user = current_user(self)
         if path == "/register":
             self.post_register(form)
             return
@@ -2542,6 +2670,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/sleeper/league":
             self.post_league(user, form)
+            return
+        if path == "/league-lab":
+            from razzle.league_lab import render_league_lab_page
+
+            query = urllib.parse.parse_qs(parsed.query)
+            params = {key: values[0] for key, values in query.items() if values}
+            thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
+                user, self, need_intel=bool(user), query=params
+            )
+            body = render_league_lab_page(intel, val_u, thesis.active_summary(), h, query=params)
+            self.send_html(
+                200,
+                layout(
+                    "League Lab",
+                    body,
+                    user=user,
+                    active="league-lab",
+                    page="page-league-lab",
+                    extra_head='<link rel="stylesheet" href="/player.css">',
+                    extra_scripts='<script src="/design/league-lab.js"></script>',
+                    thesis=thesis,
+                    return_to="/league-lab",
+                ),
+            )
             return
         if path == "/war-room":
             self.post_war(user, form)
@@ -2666,7 +2818,10 @@ class Handler(BaseHTTPRequestHandler):
         user = {"id": user_id, "email": email}
         self._connect_sleeper_user(user, username, auto_select=True)
         th = load_user_thesis(user, self)
-        self.redirect("/home", [self.session_cookie(token), thesis_cookie_header(th)])
+        next_url = str(form.get("next") or "").strip()
+        if not (next_url.startswith("/") and not next_url.startswith("//")):
+            next_url = "/home"
+        self.redirect(next_url, [self.session_cookie(token), thesis_cookie_header(th)])
 
     def post_register(self, form):
         email = clean_email(form.get("email"))

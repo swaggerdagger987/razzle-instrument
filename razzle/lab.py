@@ -373,17 +373,8 @@ def render_lab_page(
     x_key = query.get("x") if query.get("x") in SCATTER_METRICS else "marketValue"
     y_key = query.get("y") if query.get("y") in SCATTER_METRICS else "intrinsicValue"
 
-    top_opts = players_ranked[:200]
-    for p in (p1, p2):
-        if p and p not in top_opts:
-            top_opts.append(p)
-
-    def opt_html(selected_id: str) -> str:
-        return "".join(
-            f'<option value="{escape(p["gsisId"])}"{" selected" if p["gsisId"] == selected_id else ""}>'
-            f'{escape(p["name"])} ({p["pos"]} {p["team"]})</option>'
-            for p in top_opts
-        )
+    p1_label = f"{p1['name']} ({p1['pos']} {p1['team']})" if p1 else ""
+    p2_label = f"{p2['name']} ({p2['pos']} {p2['team']})" if p2 else ""
 
     def metric_opts(selected: str) -> str:
         return "".join(
@@ -471,8 +462,18 @@ def render_lab_page(
       <input type="hidden" name="pos" value="{escape(pos_filter)}">
       <input type="hidden" name="x" value="{escape(x_key)}">
       <input type="hidden" name="y" value="{escape(y_key)}">
-      <label class="inline-field"><span class="dot-a">●</span> Player A <select name="p1">{opt_html(p1_id)}</select></label>
-      <label class="inline-field"><span class="dot-b">●</span> Player B <select name="p2">{opt_html(p2_id)}</select></label>
+      <label class="inline-field"><span class="dot-a">●</span> Player A
+        <div class="rz-picker" data-player-picker data-picker-mode="form" data-picker-name="p1" data-picker-submit="1">
+          <input type="hidden" name="p1" value="{escape(p1_id)}">
+          <input type="search" class="rz-picker-input" autocomplete="off" value="{escape(p1_label)}" placeholder="Type player name…">
+        </div>
+      </label>
+      <label class="inline-field"><span class="dot-b">●</span> Player B
+        <div class="rz-picker" data-player-picker data-picker-mode="form" data-picker-name="p2" data-picker-submit="1">
+          <input type="hidden" name="p2" value="{escape(p2_id)}">
+          <input type="search" class="rz-picker-input" autocomplete="off" value="{escape(p2_label)}" placeholder="Type player name…">
+        </div>
+      </label>
       <button type="submit" class="primary btn-sm">Compare</button>
     </form>
 

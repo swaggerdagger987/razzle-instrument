@@ -6,8 +6,9 @@ import re
 import unittest
 
 from razzle.lab import render_lab_page
+from razzle.league_lab import render_league_lab_page
 from razzle.market import norm_name
-from razzle.portfolio import build_league_intelligence, evaluate_trade_sandbox, simulate_league_odds
+from razzle.portfolio import build_league_intelligence, evaluate_trade_sandbox, optimal_lineup_stats, simulate_league_moves, simulate_league_odds
 from razzle.scoring import compile_sleeper_scoring, default_scoring
 from razzle.staff import answer_war_room, build_war_room_briefing, player_desk_notes
 from razzle.thesis import THESIS_PRESETS, UserThesis, thesis_from_form
@@ -324,6 +325,124 @@ class SynthesisValuationTests(unittest.TestCase):
                 b["healthyBase"] + b["gutDelta"] + b["availabilityDelta"] + b["newsDelta"],
                 b["finalIntrinsic"],
             )
+
+    def test_optimal_lineup_stats_slot_sum_and_synthetic_redraft(self) -> None:
+        sc = compile_sleeper_scoring(
+            {
+                "name": "Redraft",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "K", "DEF", "BN"],
+            }
+        )
+        red_u = compute_valuations(THESIS_PRESETS["baseline"], scoring=sc)
+        names = ["Josh Allen", "Bijan Robinson", "Jahmyr Gibbs", "Ja'Marr Chase", "Jaxon Smith-Njigba", "Trey McBride", "Nico Collins"]
+        pids = [f"GSIS:{self._by_name(red_u, n)['gsisId']}" for n in names]
+        mu, sd, starters = optimal_lineup_stats(pids, sc, None, red_u)
+        self.assertAlmostEqual(sum(s["ppg"] for s in starters), mu, places=2)
+        self.assertAlmostEqual((sum(s["sd"] ** 2 for s in starters)) ** 0.5, sd, places=2)
+        self.assertTrue(any(s["slot"] == "K" and s["synthetic"] for s in starters))
+        self.assertTrue(any(s["slot"] == "DEF" and s["synthetic"] for s in starters))
+
+    def test_simulate_league_moves_trade_waiver_fa_and_voice_law(self) -> None:
+        import html
+        from razzle.portfolio import _score_team_roster
+
+        sc = compile_sleeper_scoring(
+            {
+                "name": "TheRealNFL",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 6, "playoff_week_start": 15, "league_average_match": 1, "playoff_seed_type": 1},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -2.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX"],
+            }
+        )
+        u = compute_valuations(THESIS_PRESETS["baseline"], scoring=sc)
+        star_names = [
+            ["Josh Allen", "Bijan Robinson", "Breece Hall", "Ja'Marr Chase", "Nico Collins", "Drake London", "Trey McBride", "Tony Pollard"],
+            ["Joe Burrow", "Jared Goff", "Tyreek Hill", "Chris Olave", "Tyler Warren", "Blake Corum", "Rachaad White", "Evan Engram"],
+            ["Lamar Jackson", "Jahmyr Gibbs", "Jonathan Taylor", "Jaxon Smith-Njigba", "CeeDee Lamb", "George Kittle", "Zay Flowers", "DeVonta Smith"],
+            ["Jalen Hurts", "Kyren Williams", "Saquon Barkley", "Justin Jefferson", "Amon-Ra St. Brown", "Brock Bowers", "Rashee Rice", "Puka Nacua"],
+        ]
+        teams = []
+        for idx, nm_list in enumerate(star_names, start=1):
+            pids = [f"GSIS:{self._by_name(u, n)['gsisId']}" for n in nm_list]
+            picks = [{"season": "2027", "round": 1, "label": "2027 Rd 1", "value": 4500}]
+            scored = _score_team_roster(pids, scoring=sc, sleeper_index=None, val_universe=u, reserve_ids=set(), taxi_ids=set(), picks=picks)
+            teams.append(
+                {
+                    "roster_id": idx,
+                    "label": f"Team {idx}",
+                    "isMine": idx == 1,
+                    "record": "12-12",
+                    "h2hRecord": "6-6",
+                    "medianRecord": "6-6",
+                    "pf": 1500.0,
+                    "wins": 12,
+                    "losses": 12,
+                    "ties": 0,
+                    "weeklyMu": scored["mu"],
+                    "weeklySd": scored["sd"],
+                    "optStarters": scored["optStarters"],
+                    "playerIds": pids,
+                    "reserveIds": [],
+                    "taxiIds": [],
+                    "assets": scored["assets"],
+                    "picks": picks,
+                    "picksValue": scored["picksValue"],
+                    "playerIntrinsic": scored["playerIntrinsic"],
+                    "playerMarket": scored["playerMarket"],
+                    "posIntrinsic": scored["posIntrinsic"],
+                    "intrinsicValue": scored["intrinsicValue"],
+                    "marketValue": scored["marketValue"],
+                    "netEdge": scored["intrinsicValue"] - scored["marketValue"],
+                    "titlePct": 25.0,
+                    "playoffPct": 75.0,
+                    "byePct": 30.0,
+                    "expWins": 14.0,
+                    "archetype": "STEADY",
+                    "pressure": 50,
+                    "pressureTier": "Motivated",
+                }
+            )
+        intel = {
+            "leagueId": "test-med",
+            "leagueName": "Test Median",
+            "scoring": sc,
+            "teams": teams,
+            "mine": teams[0],
+            "remainingSchedule": [[(1, 2), (3, 4)], [(1, 3), (2, 4)]],
+            "liveWeekOverrides": {},
+            "draws": 300,
+        }
+        bijan = self._by_name(u, "Bijan Robinson")
+        henry = self._by_name(u, "Derrick Henry")
+        # Move 1: Trade Bijan 1 -> 2, Move 2: Send 2027 Rd 1 pick 2 -> 1, Move 3: Add FA Derrick Henry -> 2, Move 4: Drop Tony Pollard 1 -> 0
+        pollard = self._by_name(u, "Tony Pollard")
+        moves = [
+            {"kind": "player", "gsisId": bijan["gsisId"], "name": bijan["name"], "fromRid": 1, "toRid": 2},
+            {"kind": "pick", "label": "2027 Rd 1", "season": "2027", "round": 1, "fromRid": 2, "toRid": 1},
+            {"kind": "player", "gsisId": henry["gsisId"], "name": henry["name"], "fromRid": 0, "toRid": 2},
+            {"kind": "player", "gsisId": pollard["gsisId"], "name": pollard["name"], "fromRid": 1, "toRid": 0},
+        ]
+        sim = simulate_league_moves(intel, moves, u, None, draws=300)
+        self.assertEqual(sim["movesApplied"], 4)
+        t_by_rid = {t["roster_id"]: t for t in sim["teams"]}
+        # Team 2 got Bijan + Derrick Henry minus 2027 Rd 1 (+2,444 net Intrinsic!)
+        self.assertGreater(t_by_rid[2]["deltaMu"], 10.0)
+        self.assertGreater(t_by_rid[2]["deltaIntrinsic"], 1500)
+        self.assertTrue(t_by_rid[2]["addedStarters"])
+        # Team 1 lost Bijan & Pollard + gained pick (lower Mu)
+        self.assertLess(t_by_rid[1]["deltaMu"], -5.0)
+        self.assertEqual(len(t_by_rid[1]["picks"]), 2)
+        self.assertEqual(len(t_by_rid[2]["picks"]), 0)
+
+        # Render League Lab HTML and assert zero AI-wrapper copy
+        page_html = render_league_lab_page(intel, u, THESIS_PRESETS["baseline"].active_summary(), lambda x: html.escape(str(x), quote=True))
+        self.assertIn("rz-league-lab-state", page_html)
+        verdict_txt = " ".join(v["body"] for v in sim["verdict"])
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|powered by)\b", page_html + " " + verdict_txt, re.IGNORECASE))
 
 
 if __name__ == "__main__":

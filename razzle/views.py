@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import urllib.parse
 from typing import Any, Callable
 
@@ -194,9 +195,14 @@ def render_portfolio_desk(
         if sc.league_average_match and t.get("h2hRecord") and t.get("medianRecord"):
             rec_cell += f'<br><span class="meta-sm">{escape(t["h2hRecord"])} H2H · {escape(t["medianRecord"])} Med</span>'
         ledger_rows.append(
-            f'<tr class="{mine_cls.strip()}">'
+            f'<tr class="{mine_cls.strip()} clickable-team-row" data-inspect-team="{t["roster_id"]}">'
             f'<td class="rank">{idx}</td>'
-            f'<td class="team"><strong>{escape(t["label"])}</strong> <span class="arch-tag">{escape(t["archetype"])}</span></td>'
+            f'<td class="team"><strong>{escape(t["label"])}</strong> <span class="arch-tag">{escape(t["archetype"])}</span><br>'
+            f'<span class="ledger-actions">'
+            f'<button type="button" class="link-chip" data-inspect-team="{t["roster_id"]}">Roster Math →</button>'
+            f'<button type="button" class="link-chip" data-compare-team="{t["roster_id"]}">Compare</button>'
+            f'<a class="link-chip" href="/league-lab?a={my["roster_id"] if my else t["roster_id"]}&b={t["roster_id"]}">League Lab ⇄</a>'
+            f'</span></td>'
             f'<td class="num nowrap">{rec_cell}</td>'
             f'<td class="num">{t["pf"]:.1f}</td>'
             f'<td class="num"><strong>{t["titlePct"]:.1f}%</strong></td>'
@@ -306,15 +312,73 @@ def render_portfolio_desk(
 </div>
 """
 
+    # Tab 5: Auditable Team Rosters & Side-by-Side Team Comparison
+    cockpit_json_obj = {
+        "leagueName": league_intel["leagueName"],
+        "formatBadge": sc.format_badge,
+        "isDynasty": sc.is_dynasty,
+        "leagueAverageMatch": sc.league_average_match,
+        "myRid": int(my["roster_id"]) if my else (int(teams[0]["roster_id"]) if teams else 0),
+        "startingSlots": dict(sc.starting_slots),
+        "teams": [
+            {
+                "roster_id": int(t["roster_id"]),
+                "label": t["label"],
+                "isMine": bool(t["isMine"]),
+                "record": t["record"],
+                "h2hRecord": t.get("h2hRecord"),
+                "medianRecord": t.get("medianRecord"),
+                "pf": t["pf"],
+                "titlePct": t["titlePct"],
+                "playoffPct": t["playoffPct"],
+                "expWins": t["expWins"],
+                "weeklyMu": t["weeklyMu"],
+                "weeklySd": t["weeklySd"],
+                "playerIntrinsic": t.get("playerIntrinsic", t["intrinsicValue"] - t["picksValue"]),
+                "playerMarket": t.get("playerMarket", t["marketValue"] - t["picksValue"]),
+                "picksValue": t["picksValue"],
+                "intrinsicValue": t["intrinsicValue"],
+                "marketValue": t["marketValue"],
+                "netEdge": t["netEdge"],
+                "posIntrinsic": t.get("posIntrinsic", {}),
+                "avgAge": t["avgAge"],
+                "archetype": t["archetype"],
+                "pressure": t["pressure"],
+                "pressureTier": t["pressureTier"],
+                "optStarters": t["optStarters"],
+                "assets": t["assets"],
+                "picks": t["picks"],
+            }
+            for t in teams
+        ],
+    }
+    cockpit_json_str = json.dumps(cockpit_json_obj, separators=(",", ":")).replace("</", "<\\/")
+
+    tab_compare = f"""
+<div id="tab-compare" data-tab-panel="cockpit" hidden>
+  <script type="application/json" id="rz-cockpit-rosters">{cockpit_json_str}</script>
+  <div id="rz-compare-mount">
+    <p class="sheet-note">Click any team above to inspect slot-by-slot PPG math and full roster valuations.</p>
+  </div>
+</div>
+"""
+
     cockpit_tabs = f"""
 <section class="card cockpit-tabs-card">
+  <div class="cockpit-search-bar">
+    <input type="search" id="rz-league-player-search" class="rz-league-search-input"
+           placeholder="Search any player across all {len(teams)} league rosters (name, team, pos) — zero scrolling…">
+    <a href="/league-lab" class="btn-export">Simulate Moves in League Lab ⇄</a>
+  </div>
+  <div id="rz-league-search-results" class="league-search-results" hidden></div>
   <div class="tab-bar" role="tablist">
     <button type="button" class="tab-btn on" role="tab" aria-selected="true" data-tab-group="cockpit" data-tab-target="tab-ledger">League Ledger ({len(teams)})</button>
+    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-group="cockpit" data-tab-target="tab-compare">Compare &amp; Rosters ({len(teams)})</button>
     <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-group="cockpit" data-tab-target="tab-holdings">My Holdings ({len(my['assets']) if my else 0})</button>
     <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-group="cockpit" data-tab-target="tab-targets">Mispriced Targets ({len(targets)})</button>
     <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-group="cockpit" data-tab-target="tab-trades">Precedent Trades ({len(trades)})</button>
   </div>
-  {tab_ledger}{tab_holdings}{tab_targets}{tab_trades}
+  {tab_ledger}{tab_compare}{tab_holdings}{tab_targets}{tab_trades}
 </section>
 """
 
@@ -330,8 +394,7 @@ def render_trade_sandbox_page(
     thesis_summary: list[str],
     escape: Callable[[Any], str],
 ) -> str:
-    """Roster-Aware 4-Pillar Trade Sandbox with instant search filter & 2-column side-by-side results."""
-    players = sorted((val_universe.get("players") or {}).values(), key=lambda x: -x["intrinsicValue"])[:220]
+    """Roster-Aware 4-Pillar Trade Sandbox with searchable asset pickers & 2-column side-by-side results."""
     pick_options = [
         ("PICK:2027:1:Early", "2027 1st (Early)"),
         ("PICK:2027:1:Mid", "2027 1st (Mid)"),
@@ -362,30 +425,24 @@ def render_trade_sandbox_page(
             f'</div>'
         )
 
-    def asset_select(name: str, selected: str, team_obj: dict[str, Any] | None) -> str:
-        opts = ['<option value="">— Add player or pick —</option>']
-        seen_ids: set[str] = set()
-        if team_obj and team_obj.get("assets"):
-            opts.append(f'<optgroup label="{escape(team_obj["label"])} Roster">')
-            for a in team_obj["assets"]:
-                gid = a.get("gsisId") or ""
-                if not gid:
-                    continue
-                seen_ids.add(gid)
-                sel = " selected" if gid == selected else ""
-                opts.append(f'<option value="{escape(gid)}"{sel}>{escape(a["name"])} ({a["pos"]} · DCF {a["intrinsic"]:,})</option>')
-            opts.append("</optgroup>")
-        opts.append('<optgroup label="Dynasty Draft Picks">')
-        for k, lbl in pick_options:
-            opts.append(f'<option value="{escape(k)}"{" selected" if k == selected else ""}>{escape(lbl)}</option>')
-        opts.append("</optgroup><optgroup label=\"All NFL Players (Free-Form)\">")
-        for p in players:
-            if p["gsisId"] in seen_ids:
-                continue
-            sel = " selected" if p["gsisId"] == selected else ""
-            opts.append(f'<option value="{escape(p["gsisId"])}"{sel}>{escape(p["name"])} ({p["pos"]} {p["team"]} · DCF {p["intrinsicValue"]:,})</option>')
-        opts.append("</optgroup>")
-        return f'<select name="{escape(name)}">{"".join(opts)}</select>'
+    def asset_picker(name: str, selected: str, team_obj: dict[str, Any] | None) -> str:
+        sel_label = ""
+        if selected:
+            if selected.startswith("PICK:"):
+                sel_label = dict(pick_options).get(selected, selected)
+            else:
+                p_hit = (val_universe.get("players") or {}).get(selected)
+                if p_hit:
+                    sel_label = f"{p_hit['name']} ({p_hit['pos']} {p_hit['team']} · DCF {p_hit['intrinsicValue']:,})"
+        rid_attr = f' data-picker-roster-rid="{int(team_obj["roster_id"])}"' if team_obj else ""
+        return (
+            f'<div class="rz-picker" data-player-picker data-picker-mode="form" data-picker-name="{escape(name)}"'
+            f' data-picker-picks="1"{rid_attr}>'
+            f'<input type="hidden" name="{escape(name)}" value="{escape(selected)}">'
+            f'<input type="search" class="rz-picker-input" autocomplete="off" value="{escape(sel_label)}"'
+            f' placeholder="Type player or draft pick…">'
+            f'</div>'
+        )
 
     result_html = ""
     if trade_eval and (trade_eval["sideA"] or trade_eval["sideB"]):
@@ -450,6 +507,7 @@ def render_trade_sandbox_page(
         <p class="kicker" style="margin:0;">Valuation &amp; Trade Sandbox</p>
         <p class="sheet-note" style="margin:4px 0 0;">Thesis: <strong>{escape(' · '.join(thesis_summary))}</strong> · <a href="#" data-open-drawer>Tune 8 Levers →</a></p>
       </div>
+      <a href="/league-lab" class="btn-export">Need 3+ teams or waiver moves? Open League Lab ⇄</a>
     </div>
     <form method="get" action="/trade" class="trade-form">
       {team_selectors}
@@ -457,20 +515,20 @@ def render_trade_sandbox_page(
         <div class="trade-side" data-trade-side="A">
           <div class="side-head">
             <p class="group-label" style="margin:0;">Side A (Send{f' · {escape(team_a_obj["label"])}' if team_a_obj else ''})</p>
-            <input type="search" class="side-search" data-asset-filter="A" placeholder="Filter…">
+            <span class="meta-sm">Type to search roster, picks, or NFL</span>
           </div>
-          {asset_select("a1", form.get("a1") or "", team_a_obj)}
-          {asset_select("a2", form.get("a2") or "", team_a_obj)}
-          {asset_select("a3", form.get("a3") or "", team_a_obj)}
+          {asset_picker("a1", form.get("a1") or "", team_a_obj)}
+          {asset_picker("a2", form.get("a2") or "", team_a_obj)}
+          {asset_picker("a3", form.get("a3") or "", team_a_obj)}
         </div>
         <div class="trade-side" data-trade-side="B">
           <div class="side-head">
             <p class="group-label" style="margin:0;">Side B (Receive{f' · {escape(team_b_obj["label"])}' if team_b_obj else ''})</p>
-            <input type="search" class="side-search" data-asset-filter="B" placeholder="Filter…">
+            <span class="meta-sm">Type to search roster, picks, or NFL</span>
           </div>
-          {asset_select("b1", form.get("b1") or "", team_b_obj)}
-          {asset_select("b2", form.get("b2") or "", team_b_obj)}
-          {asset_select("b3", form.get("b3") or "", team_b_obj)}
+          {asset_picker("b1", form.get("b1") or "", team_b_obj)}
+          {asset_picker("b2", form.get("b2") or "", team_b_obj)}
+          {asset_picker("b3", form.get("b3") or "", team_b_obj)}
         </div>
       </div>
       <div class="row" style="margin-top:10px;">
