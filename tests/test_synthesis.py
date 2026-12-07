@@ -6,7 +6,8 @@ import re
 import unittest
 
 from razzle.lab import render_lab_page
-from razzle.portfolio import build_league_intelligence, evaluate_trade_sandbox
+from razzle.market import norm_name
+from razzle.portfolio import build_league_intelligence, evaluate_trade_sandbox, simulate_league_odds
 from razzle.scoring import compile_sleeper_scoring, default_scoring
 from razzle.staff import answer_war_room, build_war_room_briefing, player_desk_notes
 from razzle.thesis import THESIS_PRESETS, UserThesis, thesis_from_form
@@ -217,6 +218,112 @@ class SynthesisValuationTests(unittest.TestCase):
                 finally:
                     conn.close()
             intel_mod.invalidate_intel_cache()
+
+    def test_norm_name_strips_dotted_suffixes(self) -> None:
+        self.assertEqual(norm_name("Travis Etienne Jr."), norm_name("Travis Etienne"))
+        self.assertEqual(norm_name("Kyle Pitts Sr."), norm_name("Kyle Pitts"))
+        self.assertEqual(norm_name("Chris Brazzell II"), norm_name("Chris Brazzell"))
+        self.assertEqual(norm_name("Marvin Harrison Jr."), "marvinharrison")
+
+    def test_compile_scoring_median_and_reseed(self) -> None:
+        sc = compile_sleeper_scoring(
+            {
+                "name": "TheRealNFL",
+                "total_rosters": 12,
+                "settings": {
+                    "type": 2,
+                    "playoff_teams": 6,
+                    "playoff_week_start": 15,
+                    "league_average_match": 1,
+                    "playoff_seed_type": 1,
+                    "last_scored_leg": 12,
+                },
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -2.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX", "BN"],
+            }
+        )
+        self.assertTrue(sc.league_average_match)
+        self.assertEqual(sc.playoff_seed_type, 1)
+        self.assertEqual(sc.last_scored_leg, 12)
+        self.assertIn("Median", sc.format_badge)
+
+    def test_standings_from_weeks_league_median_dual_win(self) -> None:
+        import app
+
+        # Week 1: scores 140 (vs 120), 120, 110 (vs 90), 90 -> median = 115.0
+        # T1: H2H W, Med W (2-0) | T2: H2H L, Med W (1-1) | T3: H2H W, Med L (1-1) | T4: H2H L, Med L (0-2)
+        wk1 = [
+            {"roster_id": 1, "matchup_id": 1, "points": 140.0},
+            {"roster_id": 2, "matchup_id": 1, "points": 120.0},
+            {"roster_id": 3, "matchup_id": 2, "points": 110.0},
+            {"roster_id": 4, "matchup_id": 2, "points": 90.0},
+        ]
+        st = app.standings_from_weeks([1, 2, 3, 4], [wk1], league_average_match=True)
+        self.assertEqual((st[1]["w"], st[1]["l"], st[1]["h2h_w"], st[1]["med_w"]), (2, 0, 1, 1))
+        self.assertEqual((st[2]["w"], st[2]["l"], st[2]["h2h_w"], st[2]["med_w"]), (1, 1, 0, 1))
+        self.assertEqual((st[3]["w"], st[3]["l"], st[3]["h2h_w"], st[3]["med_w"]), (1, 1, 1, 0))
+        self.assertEqual((st[4]["w"], st[4]["l"], st[4]["h2h_w"], st[4]["med_w"]), (0, 2, 0, 0))
+
+    def test_simulate_league_odds_median_live_and_reseed(self) -> None:
+        teams = [
+            {"roster_id": i, "wins": 6, "ties": 0, "pf": 1200.0 + i * 10, "weeklyMu": 135.0 if i <= 2 else 110.0, "weeklySd": 18.0}
+            for i in range(1, 7)
+        ]
+        sched = [[(1, 2), (3, 4), (5, 6)], [(1, 3), (2, 4), (5, 6)]]
+        live = {0: {1: {"banked": 165.0, "remMu": 20.0, "remSd": 6.0, "remCount": 1, "week": 13}}}
+        odds = simulate_league_odds(
+            teams,
+            remaining_matchups=sched,
+            playoff_teams=6,
+            league_average_match=True,
+            playoff_seed_type=1,
+            live_week_overrides=live,
+            draws=400,
+        )
+        # 6 teams * 6 base (36) + 2 weeks * (3 H2H wins + 3 Median wins = 6/wk) = 48.0 conserved
+        tot_exp = sum(o["expWins"] for o in odds.values())
+        self.assertAlmostEqual(tot_exp, 48.0, delta=0.5)
+        self.assertGreater(odds[1]["expWins"], odds[2]["expWins"])
+        self.assertGreater(odds[1]["expMedWins"], 1.0)
+
+    def test_median_scoring_values_consistency_and_reconciles(self) -> None:
+        base_sc = compile_sleeper_scoring(
+            {
+                "name": "TheRealNFL",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 6, "playoff_week_start": 15, "league_average_match": 0},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -2.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX"],
+            }
+        )
+        med_sc = compile_sleeper_scoring(
+            {
+                "name": "TheRealNFL",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 6, "playoff_week_start": 15, "league_average_match": 1},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -2.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX"],
+            }
+        )
+        u_std = compute_valuations(THESIS_PRESETS["baseline"], scoring=base_sc)
+        u_med = compute_valuations(THESIS_PRESETS["baseline"], scoring=med_sc)
+        self.assertTrue(u_med["leagueAverageMatch"])
+        self.assertIn("Median", u_med["scoring"]["formatBadge"])
+
+        # Identify one low-SD and one high-SD WR with comparable PPG/rank
+        wrs = [p for p in u_std["players"].values() if p["pos"] == "WR" and p["intrinsicValue"] >= 2000]
+        low_sd = min(wrs, key=lambda x: x["weeklySd"])
+        high_sd = max(wrs, key=lambda x: x["weeklySd"])
+        low_diff = u_med["players"][low_sd["gsisId"]]["intrinsicValue"] - low_sd["intrinsicValue"]
+        high_diff = u_med["players"][high_sd["gsisId"]]["intrinsicValue"] - high_sd["intrinsicValue"]
+        self.assertGreater(low_diff, high_diff)
+
+        for row in list(u_med["players"].values())[:25]:
+            b = row["valuationBridge"]
+            self.assertEqual(
+                b["healthyBase"] + b["gutDelta"] + b["availabilityDelta"] + b["newsDelta"],
+                b["finalIntrinsic"],
+            )
 
 
 if __name__ == "__main__":

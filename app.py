@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sqlite3
+import statistics
 import threading
 import time
 import urllib.error
@@ -519,6 +520,14 @@ def weeks_expected(league, state):
         return []
     if str(league.get("status") or "") == "complete":
         return weeks
+    settings = league.get("settings") if isinstance(league, dict) else {}
+    try:
+        last_scored = int((settings or {}).get("last_scored_leg") or 0)
+    except (TypeError, ValueError):
+        last_scored = 0
+    if last_scored >= 1:
+        done = min(weeks[-1], last_scored)
+        return [week for week in weeks if week <= done]
     done = complete_through(state, sleeper_league_season(), weeks[-1])
     if done is None:
         return []
@@ -566,8 +575,11 @@ def classify_week(games, roster_ids):
     return ("pairs", pairs)
 
 
-def standings_from_weeks(roster_ids, week_games):
-    """None unless every supplied week has a complete scored slate."""
+def standings_from_weeks(roster_ids, week_games, *, league_average_match=False):
+    """None unless every supplied week has a complete scored slate.
+
+    Honors Sleeper's dual-win League Median format when league_average_match=True.
+    """
     if not week_games:
         return None
     folded = []
@@ -576,20 +588,58 @@ def standings_from_weeks(roster_ids, week_games):
         if kind[0] != "pairs":
             return None
         folded.append(kind[1])
-    rows = {rid: {"w": 0, "l": 0, "t": 0, "pf": 0.0} for rid in roster_ids}
+    rows = {
+        rid: {
+            "w": 0,
+            "l": 0,
+            "t": 0,
+            "h2h_w": 0,
+            "h2h_l": 0,
+            "h2h_t": 0,
+            "med_w": 0,
+            "med_l": 0,
+            "med_t": 0,
+            "pf": 0.0,
+            "pa": 0.0,
+        }
+        for rid in roster_ids
+    }
     for pairs in folded:
+        wk_scores = []
         for (rid_a, pts_a), (rid_b, pts_b) in pairs:
             rows[rid_a]["pf"] += pts_a
+            rows[rid_a]["pa"] += pts_b
             rows[rid_b]["pf"] += pts_b
+            rows[rid_b]["pa"] += pts_a
+            wk_scores.append((rid_a, pts_a))
+            wk_scores.append((rid_b, pts_b))
             if pts_a > pts_b:
                 rows[rid_a]["w"] += 1
+                rows[rid_a]["h2h_w"] += 1
                 rows[rid_b]["l"] += 1
+                rows[rid_b]["h2h_l"] += 1
             elif pts_b > pts_a:
                 rows[rid_b]["w"] += 1
+                rows[rid_b]["h2h_w"] += 1
                 rows[rid_a]["l"] += 1
+                rows[rid_a]["h2h_l"] += 1
             else:
                 rows[rid_a]["t"] += 1
+                rows[rid_a]["h2h_t"] += 1
                 rows[rid_b]["t"] += 1
+                rows[rid_b]["h2h_t"] += 1
+        if league_average_match and wk_scores:
+            med = statistics.median(pts for _, pts in wk_scores)
+            for rid, pts in wk_scores:
+                if pts > med:
+                    rows[rid]["w"] += 1
+                    rows[rid]["med_w"] += 1
+                elif pts < med:
+                    rows[rid]["l"] += 1
+                    rows[rid]["med_l"] += 1
+                else:
+                    rows[rid]["t"] += 1
+                    rows[rid]["med_t"] += 1
     return rows
 
 
@@ -771,12 +821,15 @@ def build_snapshot(link):
     standings = None
     source = None
     counted = []
+    league_settings = league.get("settings") if isinstance(league.get("settings"), dict) else {}
+    has_median = bool(int(league_settings.get("league_average_match") or 0))
+    last_scored_leg = int(league_settings.get("last_scored_leg") or 0)
     weeks = weeks_expected(league, _safe_state())
     if weeks:
         payloads, errors = fetch_matchups(league_id, weeks)
         if not errors and all(week in payloads for week in weeks):
             ordered = [payloads[week] for week in weeks]
-            standings = standings_from_weeks(roster_ids, ordered)
+            standings = standings_from_weeks(roster_ids, ordered, league_average_match=has_median)
             if standings is not None:
                 source = "matchups"
                 counted = list(weeks)
@@ -802,8 +855,9 @@ def build_snapshot(link):
             share_kind = "thin"
             if source == "matchups":
                 week_list = ", ".join(str(week) for week in counted)
+                fmt_txt = "H2H + league median matchups" if has_median else "completed Sleeper matchups"
                 share_note = (
-                    "Thin read from completed Sleeper matchups only "
+                    f"Thin read from {fmt_txt} only "
                     f"(weeks {week_list}). Share of wins, then points scored. "
                     "Remaining games are not simulated."
                 )
@@ -827,16 +881,29 @@ def build_snapshot(link):
         starters = roster_entries(slot_ids(roster, "starters"), names)
         bench_ids = [pid for pid in slot_ids(roster, "players") if pid not in set(slot_ids(roster, "starters"))]
         bench = roster_entries(bench_ids, names)
+        h2h_rec = None
+        med_rec = None
+        if row and "h2h_w" in row:
+            h2h_rec = f"{row['h2h_w']}-{row['h2h_l']}" + (f"-{row['h2h_t']}" if row.get("h2h_t") else "")
+            if has_median:
+                med_rec = f"{row['med_w']}-{row['med_l']}" + (f"-{row['med_t']}" if row.get("med_t") else "")
         teams.append({
             "roster_id": rid,
             "label": team_label(user, rid),
             "record": record_text(row) if row else None,
+            "wins": int(row["w"]) if row else 0,
+            "losses": int(row["l"]) if row else 0,
+            "ties": int(row["t"]) if row else 0,
+            "h2h_record": h2h_rec,
+            "median_record": med_rec,
             "pf": row["pf"] if row else None,
             "starters": starters,
             "bench": bench,
+            "reserve_ids": slot_ids(roster, "reserve"),
+            "taxi_ids": slot_ids(roster, "taxi"),
             "share": None if shares is None else shares.get(rid),
         })
-    teams.sort(key=lambda team: (-(team["pf"] or 0), team["label"]))
+    teams.sort(key=lambda team: (-(team["wins"] + 0.5 * team["ties"]), -(team["pf"] or 0), team["label"]))
     snap = {
         "league": league,
         "names_loaded": names is not None,
@@ -846,6 +913,8 @@ def build_snapshot(link):
         "share_kind": share_kind,
         "share_note": share_note,
         "champion": champion,
+        "league_average_match": has_median,
+        "last_scored_leg": last_scored_leg,
     }
     _SNAP_CACHE[ckey] = (now_ts, snap)
     return snap
@@ -1202,10 +1271,17 @@ def render_standings(snapshot):
     if not teams:
         return ""
     show_share = snapshot.get("shares") is not None
-    teams_by_pf = sorted(teams, key=lambda team: (-(team.get("pf") or 0), team.get("label") or ""))
+    teams_ranked = sorted(
+        teams,
+        key=lambda team: (-(team.get("wins") or 0) - 0.5 * (team.get("ties") or 0), -(team.get("pf") or 0), team.get("label") or ""),
+    )
     rows = []
-    for rank, team in enumerate(teams_by_pf, start=1):
+    for rank, team in enumerate(teams_ranked, start=1):
         rec = team["record"] if team.get("record") is not None else "—"
+        if snapshot.get("league_average_match") and team.get("h2h_record") and team.get("median_record"):
+            rec_html = f'{h(rec)}<br><small style="color:var(--ink-light);">{h(team["h2h_record"])} H2H · {h(team["median_record"])} Med</small>'
+        else:
+            rec_html = h(rec)
         pf = f"{team['pf']:.1f}" if team.get("pf") is not None else "—"
         share = f"{team['share']:.1f}%" if team.get("share") is not None else "—"
         mine_cls = " mine" if team.get("roster_id") in mine else ""
@@ -1215,7 +1291,7 @@ def render_standings(snapshot):
             f'<tr class="{mine_cls.strip()}{rank_cls}">'
             f'<td class="rank">{rank}</td>'
             f'<td class="team">{h(team.get("label") or "")}</td>'
-            f'<td class="num">{h(rec)}</td>'
+            f'<td class="num">{rec_html}</td>'
             f'<td class="num">{h(pf)}</td>'
             f"{share_cell}</tr>"
         )
@@ -2589,7 +2665,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         user = {"id": user_id, "email": email}
         self._connect_sleeper_user(user, username, auto_select=True)
-        self.redirect("/home", [self.session_cookie(token)])
+        th = load_user_thesis(user, self)
+        self.redirect("/home", [self.session_cookie(token), thesis_cookie_header(th)])
 
     def post_register(self, form):
         email = clean_email(form.get("email"))
@@ -2651,7 +2728,7 @@ class Handler(BaseHTTPRequestHandler):
             return None, ("Sleeper has no user by that name." if exc.code == 404 else "Sleeper did not answer.")
 
         choices = []
-        league_types = {}
+        league_meta = {}
         for league in leagues:
             if not isinstance(league, dict):
                 continue
@@ -2659,7 +2736,9 @@ class Handler(BaseHTTPRequestHandler):
             name = str(league.get("name") or "").strip() or ("League " + league_id)
             if league_id:
                 choices.append((league_id, name))
-                league_types[league_id] = int((league.get("settings") or {}).get("type") or 0)
+                pos_list = [str(p).upper() for p in (league.get("roster_positions") or []) if p]
+                is_sf = ("SUPER_FLEX" in pos_list) or (pos_list.count("QB") >= 2)
+                league_meta[league_id] = (int((league.get("settings") or {}).get("type") or 0), is_sf)
         with DB() as conn:
             existing = conn.execute(
                 "SELECT league_id FROM sleeper_links WHERE user_id = ?", (user["id"],)
@@ -2689,10 +2768,12 @@ class Handler(BaseHTTPRequestHandler):
                 "INSERT INTO league_choices (user_id, league_id, name) VALUES (?, ?, ?)",
                 [(user["id"], league_id, name) for league_id, name in choices],
             )
-        # Auto-sync user thesis mode (dynasty vs redraft) when auto-selecting a league
-        if keep and keep in league_types:
+        # Auto-sync user thesis mode (dynasty vs redraft) & superflex when auto-selecting a league
+        if keep and keep in league_meta:
+            lg_type, is_sf = league_meta[keep]
             th = load_user_thesis(user, self)
-            th.mode = "dynasty" if league_types[keep] == 2 else "redraft"
+            th.mode = "dynasty" if lg_type == 2 else "redraft"
+            th.superflex = is_sf
             save_user_thesis(user, th)
         return choices, None
 
@@ -2715,7 +2796,8 @@ class Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
-        self.redirect("/home")
+        th = load_user_thesis(user, self)
+        self.redirect("/home", [thesis_cookie_header(th)])
 
     def post_league(self, user, form):
         league_id = clean_league_id(form.get("league_id"))
@@ -2738,7 +2820,18 @@ class Handler(BaseHTTPRequestHandler):
                 """,
                 (league_id, choice["name"], user["id"]),
             )
-        self.redirect("/home")
+        th = load_user_thesis(user, self)
+        try:
+            from razzle.scoring import compile_sleeper_scoring
+
+            lg = sleeper_json(f"/league/{league_id}")
+            sc = compile_sleeper_scoring(lg)
+            th.mode = "dynasty" if sc.is_dynasty else "redraft"
+            th.superflex = sc.is_superflex
+            save_user_thesis(user, th)
+        except Exception:
+            pass
+        self.redirect("/home", [thesis_cookie_header(th)])
 
     def home_html(self, user, error=None, thesis_form=None):
         choices = get_choices(user["id"])

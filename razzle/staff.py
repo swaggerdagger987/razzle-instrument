@@ -227,11 +227,16 @@ def build_war_room_briefing(
 
     my = league_intel["mine"]
     lg_name = league_intel["leagueName"]
-    fmt = league_intel["scoring"].format_badge
+    sc = league_intel["scoring"]
+    fmt = sc.format_badge
     teams = league_intel["teams"]
     rank_odds = next((i + 1 for i, t in enumerate(teams) if t["roster_id"] == my["roster_id"]), 1)
     teams_by_val = sorted(teams, key=lambda x: -x["intrinsicValue"])
     rank_val = next((i + 1 for i, t in enumerate(teams_by_val) if t["roster_id"] == my["roster_id"]), 1)
+    rec_txt = my["record"]
+    if sc.league_average_match and my.get("h2hRecord") and my.get("medianRecord"):
+        rec_txt += f" ({my['h2hRecord']} H2H · {my['medianRecord']} vs Median)"
+    med_note = " Dual-win Median scoring rewards weekly floor consistency." if sc.league_average_match else ""
 
     messages.append(
         {
@@ -239,9 +244,9 @@ def build_war_room_briefing(
             "tone": "razzle",
             "urgent": False,
             "body": (
-                f"{lg_name} ({fmt}) is on the board. {my['label']} ({my['record']}) sits #{rank_odds} in simulated "
-                f"title odds ({my['titlePct']:.1f}%, playoff {my['playoffPct']:.1f}%) and #{rank_val} in Intrinsic Portfolio Value "
-                f"({my['intrinsicValue']:,} vs {my['marketValue']:,} market). Active thesis: {thesis_txt}."
+                f"{lg_name} ({fmt}) is on the board. {my['label']} ({rec_txt}) sits #{rank_odds} in simulated "
+                f"title odds ({my['titlePct']:.1f}%, playoff {my['playoffPct']:.1f}%, exp {my['expWins']:.1f} W) and #{rank_val} in Intrinsic Portfolio Value "
+                f"({my['intrinsicValue']:,} vs {my['marketValue']:,} market).{med_note} Active thesis: {thesis_txt}."
             ),
         }
     )
@@ -334,9 +339,13 @@ def answer_war_room(
     ]
     if league_intel and league_intel.get("mine"):
         my = league_intel["mine"]
+        sc_info = league_intel["scoring"]
+        rec_full = my["record"]
+        if sc_info.league_average_match and my.get("h2hRecord") and my.get("medianRecord"):
+            rec_full += f" [{my['h2hRecord']} H2H, {my['medianRecord']} Median]"
         evidence_lines.append(
-            f"League: {league_intel['leagueName']} ({league_intel['scoring'].format_badge}) | "
-            f"User team: {my['label']} ({my['record']}, Title {my['titlePct']}%, Playoff {my['playoffPct']}%, "
+            f"League: {league_intel['leagueName']} ({sc_info.format_badge}) | "
+            f"User team: {my['label']} ({rec_full}, ExpW {my['expWins']}, Title {my['titlePct']}%, Playoff {my['playoffPct']}%, "
             f"Intrinsic {my['intrinsicValue']:,}, Market {my['marketValue']:,}, Proj {my['weeklyMu']}±{my['weeklySd']} PPG)"
         )
         evidence_lines.append(

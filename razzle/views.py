@@ -150,6 +150,17 @@ def render_portfolio_desk(
             f'<span class="flag-detail">{escape(f["detail"])}</span></a>'
             for f in flags
         )
+        split_txt = ""
+        if sc.league_average_match and my.get("h2hRecord") and my.get("medianRecord"):
+            split_txt = f" ({escape(my['h2hRecord'])} H2H · {escape(my['medianRecord'])} Med)"
+        live_wk = league_intel.get("liveWeek")
+        live_line = ""
+        if live_wk and my.get("liveWeekPts") is not None:
+            rem_cnt = int(my.get("liveRemStarters") or 0)
+            rem_note = f"{rem_cnt} left · proj {my['liveWeekProj']:.1f}" if rem_cnt > 0 else "final"
+            live_line = f' · W{int(live_wk)} Live <strong>{my["liveWeekPts"]:.1f}</strong> ({rem_note})'
+        kpi4_lbl = "27–28 Picks" if sc.is_dynasty else "Points For"
+        kpi4_val = _fmt_i(my["picksValue"]) if sc.is_dynasty else f"{my['pf']:,.1f}"
         hero_html = f"""
 <section class="cockpit-hero card stripe-green">
   <div class="hero-rail">
@@ -158,8 +169,8 @@ def render_portfolio_desk(
       <div class="hero-inline">
         <span class="hero-num-sm">{my['titlePct']:.1f}<small>%</small></span>
         <div class="hero-sub">
-          <strong>{escape(my['label'])}</strong> ({escape(my['record'])})<br>
-          Playoffs <strong>{my['playoffPct']:.1f}%</strong> · Lineup <strong>{my['weeklyMu']:.1f} ± {my['weeklySd']:.1f}</strong>
+          <strong>{escape(my['label'])}</strong> ({escape(my['record'])}{split_txt})<br>
+          Playoffs <strong>{my['playoffPct']:.1f}%</strong> · Exp <strong>{my['expWins']:.1f} W</strong> · Lineup <strong>{my['weeklyMu']:.1f} ± {my['weeklySd']:.1f}</strong>{live_line}
         </div>
       </div>
     </div>
@@ -167,7 +178,7 @@ def render_portfolio_desk(
       <div class="kpi-mini"><span class="label">Intrinsic Eq</span><span class="value">{_fmt_i(my['intrinsicValue'])}</span></div>
       <div class="kpi-mini"><span class="label">Market Eq</span><span class="value">{_fmt_i(my['marketValue'])}</span></div>
       <div class="kpi-mini"><span class="label">Net Edge</span><span class="value {edge_cls}">{my['netEdge']:+,}</span></div>
-      <div class="kpi-mini"><span class="label">27–28 Picks</span><span class="value">{_fmt_i(my['picksValue'])}</span></div>
+      <div class="kpi-mini"><span class="label">{kpi4_lbl}</span><span class="value">{kpi4_val}</span></div>
     </div>
   </div>
   {f'<div class="flag-strip">{flag_cards}</div>' if flag_cards else ''}
@@ -179,11 +190,15 @@ def render_portfolio_desk(
     for idx, t in enumerate(teams, start=1):
         mine_cls = " mine" if t["isMine"] else ""
         p_cls = "press-hi" if t["pressure"] >= 70 else ("press-mid" if t["pressure"] >= 45 else "press-lo")
+        rec_cell = f'<strong>{escape(t["record"])}</strong>'
+        if sc.league_average_match and t.get("h2hRecord") and t.get("medianRecord"):
+            rec_cell += f'<br><span class="meta-sm">{escape(t["h2hRecord"])} H2H · {escape(t["medianRecord"])} Med</span>'
         ledger_rows.append(
             f'<tr class="{mine_cls.strip()}">'
             f'<td class="rank">{idx}</td>'
             f'<td class="team"><strong>{escape(t["label"])}</strong> <span class="arch-tag">{escape(t["archetype"])}</span></td>'
-            f'<td class="num nowrap">{escape(t["record"])}</td>'
+            f'<td class="num nowrap">{rec_cell}</td>'
+            f'<td class="num">{t["pf"]:.1f}</td>'
             f'<td class="num"><strong>{t["titlePct"]:.1f}%</strong></td>'
             f'<td class="num">{t["playoffPct"]:.1f}%</td>'
             f'<td class="num">{t["weeklyMu"]:.1f}</td>'
@@ -199,7 +214,7 @@ def render_portfolio_desk(
     <table class="standings">
       <thead><tr>
         <th class="rank">#</th><th>Manager &amp; Archetype</th><th class="num">Rec</th>
-        <th class="num">Title %</th><th class="num">Playoff %</th><th class="num">Proj</th>
+        <th class="num">PF</th><th class="num">Title %</th><th class="num">Playoff %</th><th class="num">Proj</th>
         <th class="num">Intrinsic</th><th class="num">Market</th><th class="num">Age</th>
         <th class="num">Trade Pressure</th>
       </tr></thead>

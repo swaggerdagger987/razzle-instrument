@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 import threading
 import time
 import urllib.error
@@ -89,24 +90,39 @@ def optimal_lineup_stats(
     scoring: LeagueScoring,
     sleeper_index: dict[str, dict[str, Any]] | None,
     val_universe: dict[str, Any],
+    *,
+    reserve_ids: set[str] | None = None,
 ) -> tuple[float, float, list[dict[str, Any]]]:
     """Select optimal starting lineup by projected PPG under league slots; return (mu, sd, starters)."""
     candidates = []
+    res_set = reserve_ids or set()
     for pid in player_ids:
-        v = _resolve_val(pid, sleeper_index, val_universe)
-        rec = (sleeper_index or {}).get(str(pid)) or {}
+        pid_s = str(pid)
+        v = _resolve_val(pid_s, sleeper_index, val_universe)
+        rec = (sleeper_index or {}).get(pid_s) or {}
         pos = (v.get("pos") if v else rec.get("position") or "").upper()
         if pos not in ("QB", "RB", "WR", "TE"):
             continue
         inj = str(rec.get("injury_status") or "").lower()
-        avail = 0.0 if inj in ("out", "ir", "pup", "sus") else (0.55 if inj == "doubtful" else (0.85 if inj == "questionable" else 1.0))
+        intel_ratio = float(v["rosAvailabilityRatio"]) if (v and v.get("rosAvailabilityRatio") is not None) else 1.0
+        sev = str((v.get("intel") or {}).get("severity") or "ok") if v else "ok"
+        if pid_s in res_set or inj in ("out", "ir", "pup", "sus") or intel_ratio <= 0.05:
+            avail = 0.0
+        elif inj == "doubtful":
+            avail = min(0.45, intel_ratio)
+        elif inj == "questionable":
+            avail = min(0.85, intel_ratio)
+        elif sev in ("warn", "danger"):
+            avail = min(1.0, intel_ratio)
+        else:
+            avail = 1.0
         ppg = (float(v["thesisPpg"]) if v else 4.5) * avail
-        sd = float(v["weeklySd"]) if v else 3.2
+        sd = (float(v["weeklySd"]) if v else 3.2) * (1.0 if avail > 0 else 0.0)
         candidates.append(
             {
-                "sleeperId": str(pid),
+                "sleeperId": pid_s,
                 "gsisId": v["gsisId"] if v else "",
-                "name": v["name"] if v else rec.get("name") or f"id {pid}",
+                "name": v["name"] if v else rec.get("name") or f"id {pid_s}",
                 "pos": pos,
                 "ppg": ppg,
                 "sd": sd,
@@ -168,17 +184,26 @@ def simulate_league_odds(
     *,
     remaining_matchups: list[list[tuple[int, int]]],
     playoff_teams: int = 6,
+    league_average_match: bool = False,
+    playoff_seed_type: int = 0,
+    live_week_overrides: dict[int, dict[int, dict[str, float]]] | None = None,
     draws: int = 2000,
     seed: int = 20261204,
 ) -> dict[int, dict[str, float]]:
-    """Deterministic Monte Carlo simulation of remaining regular season + playoffs."""
+    """Deterministic Monte Carlo simulation of remaining regular season + playoffs.
+
+    Supports dual-win League Median formats (league_average_match=True),
+    in-progress weekly banked points + remaining starter projections,
+    and fixed-bracket vs re-seeded playoffs (playoff_seed_type=1).
+    """
     if not teams_state:
         return {}
     rids = [int(t["roster_id"]) for t in teams_state]
     mu_map = {int(t["roster_id"]): max(40.0, float(t.get("weeklyMu") or 90.0)) for t in teams_state}
     sd_map = {int(t["roster_id"]): max(8.0, float(t.get("weeklySd") or 18.0)) for t in teams_state}
-    base_w = {int(t["roster_id"]): int(t.get("wins") or 0) for t in teams_state}
+    base_w = {int(t["roster_id"]): float(t.get("wins") or 0) + 0.5 * float(t.get("ties") or 0) for t in teams_state}
     base_pf = {int(t["roster_id"]): float(t.get("pf") or 0.0) for t in teams_state}
+    live_ovr = live_week_overrides or {}
 
     rng = _xorshift32(seed)
 
@@ -192,37 +217,73 @@ def simulate_league_odds(
 
     title_wins = {rid: 0 for rid in rids}
     playoff_apps = {rid: 0 for rid in rids}
+    bye_apps = {rid: 0 for rid in rids}
     total_wins = {rid: 0.0 for rid in rids}
+    total_med_wins = {rid: 0.0 for rid in rids}
     n_playoffs = max(2, min(len(rids), int(playoff_teams or 6)))
 
     for _ in range(draws):
         w = dict(base_w)
+        med_w = {rid: 0.0 for rid in rids}
         pf = dict(base_pf)
-        for pairs in remaining_matchups:
-            for a, b in pairs:
-                sa = score_team(a)
-                sb = score_team(b)
-                pf[a] += sa
-                pf[b] += sb
-                if sa >= sb:
-                    w[a] += 1
+        for wk_idx, pairs in enumerate(remaining_matchups):
+            wk_live = live_ovr.get(wk_idx) or {}
+            wk_scores: dict[int, float] = {}
+            for rid in rids:
+                if rid in wk_live:
+                    ov = wk_live[rid]
+                    rem = max(0.0, ov["remMu"] + ov["remSd"] * randn()) if ov["remMu"] > 0 else 0.0
+                    wk_scores[rid] = ov["banked"] + rem
                 else:
-                    w[b] += 1
+                    wk_scores[rid] = score_team(rid)
+                pf[rid] += wk_scores[rid]
+
+            for a, b in pairs:
+                sa = wk_scores.get(a, score_team(a))
+                sb = wk_scores.get(b, score_team(b))
+                if sa > sb + 1e-9:
+                    w[a] += 1.0
+                elif sb > sa + 1e-9:
+                    w[b] += 1.0
+                else:
+                    w[a] += 0.5
+                    w[b] += 0.5
+
+            if league_average_match and wk_scores:
+                med = statistics.median(wk_scores.values())
+                for rid, sc_val in wk_scores.items():
+                    if sc_val > med + 1e-9:
+                        w[rid] += 1.0
+                        med_w[rid] += 1.0
+                    elif sc_val < med - 1e-9:
+                        pass
+                    else:
+                        w[rid] += 0.5
+                        med_w[rid] += 0.5
 
         ranked = sorted(rids, key=lambda r: (w[r], pf[r]), reverse=True)
         for r in rids:
             total_wins[r] += w[r]
+            total_med_wins[r] += med_w[r]
         seeds = ranked[:n_playoffs]
         for r in seeds:
             playoff_apps[r] += 1
 
-        # Playoff bracket simulation
+        # Playoff bracket simulation (supports 6-team reseed vs fixed bracket)
         if n_playoffs >= 6:
-            # 6-team bracket: #1 & #2 get R1 bye; #3 vs #6, #4 vs #5
-            qf1 = seeds[2] if score_team(seeds[2]) >= score_team(seeds[5]) else seeds[5]
-            qf2 = seeds[3] if score_team(seeds[3]) >= score_team(seeds[4]) else seeds[4]
-            sf1 = seeds[0] if score_team(seeds[0]) >= score_team(qf2) else qf2
-            sf2 = seeds[1] if score_team(seeds[1]) >= score_team(qf1) else qf1
+            bye_apps[seeds[0]] += 1
+            bye_apps[seeds[1]] += 1
+            qf1 = (2, seeds[2]) if score_team(seeds[2]) >= score_team(seeds[5]) else (5, seeds[5])
+            qf2 = (3, seeds[3]) if score_team(seeds[3]) >= score_team(seeds[4]) else (4, seeds[4])
+            if playoff_seed_type == 1:
+                # Re-seed: #1 plays worst remaining seed, #2 plays better remaining seed
+                opp_for_1 = qf1[1] if qf1[0] > qf2[0] else qf2[1]
+                opp_for_2 = qf2[1] if qf1[0] > qf2[0] else qf1[1]
+            else:
+                opp_for_1 = qf2[1]
+                opp_for_2 = qf1[1]
+            sf1 = seeds[0] if score_team(seeds[0]) >= score_team(opp_for_1) else opp_for_1
+            sf2 = seeds[1] if score_team(seeds[1]) >= score_team(opp_for_2) else opp_for_2
             champ = sf1 if score_team(sf1) >= score_team(sf2) else sf2
         elif n_playoffs >= 4:
             sf1 = seeds[0] if score_team(seeds[0]) >= score_team(seeds[3]) else seeds[3]
@@ -237,27 +298,33 @@ def simulate_league_odds(
         out[r] = {
             "titlePct": round(100.0 * title_wins[r] / draws, 1),
             "playoffPct": round(100.0 * playoff_apps[r] / draws, 1),
+            "byePct": round(100.0 * bye_apps[r] / draws, 1),
             "expWins": round(total_wins[r] / draws, 1),
+            "expMedWins": round(total_med_wins[r] / draws, 1),
         }
     return out
 
 
-def _build_remaining_schedule(
+def _build_remaining_schedule_with_live(
     league_id: str,
     roster_ids: list[int],
-    current_week: int,
+    start_week: int,
     playoff_start: int,
-) -> list[list[tuple[int, int]]]:
-    """Fetch scheduled matchups for remaining regular-season weeks (or synthesize round-robin)."""
-    weeks = list(range(max(1, current_week), max(1, playoff_start)))
+    sleeper_index: dict[str, dict[str, Any]] | None = None,
+    val_universe: dict[str, Any] | None = None,
+) -> tuple[list[list[tuple[int, int]]], dict[int, dict[int, dict[str, float]]], int | None]:
+    """Fetch scheduled matchups for remaining weeks plus live in-progress week projections."""
+    weeks = list(range(max(1, start_week), max(1, playoff_start)))
     if not weeks:
-        return []
+        return [], {}, None
     schedule: list[list[tuple[int, int]]] = []
+    live_overrides: dict[int, dict[int, dict[str, float]]] = {}
+    live_week: int | None = None
     found: dict[int, Any] = {}
 
     def _one(w: int):
         try:
-            return w, cached_sleeper_json(f"/league/{league_id}/matchups/{w}", ttl=900)
+            return w, cached_sleeper_json(f"/league/{league_id}/matchups/{w}", ttl=300)
         except Exception:
             return w, None
 
@@ -276,6 +343,59 @@ def _build_remaining_schedule(
             for rlist in by_mid.values():
                 if len(rlist) == 2:
                     pairs.append((rlist[0], rlist[1]))
+
+            # If this week already has live points, project only starters whose NFL team hasn't played yet
+            has_live_pts = any(float(g.get("points") or 0.0) > 0.0 for g in games if isinstance(g, dict))
+            if has_live_pts and sleeper_index is not None and val_universe is not None:
+                live_week = w
+                teams_played: set[str] = set()
+                for g in games:
+                    for pid, ppts in (g.get("players_points") or {}).items():
+                        if float(ppts or 0.0) > 0.0:
+                            tm = str(((sleeper_index.get(str(pid)) or {}).get("team")) or "").upper()
+                            if tm:
+                                teams_played.add(tm)
+
+                wk_ovr: dict[int, dict[str, float]] = {}
+                for g in games:
+                    if not isinstance(g, dict) or g.get("roster_id") is None:
+                        continue
+                    rid = int(g["roster_id"])
+                    banked = float(g.get("points") or 0.0)
+                    rem_mu = 0.0
+                    rem_var = 0.0
+                    rem_cnt = 0
+                    for pid, spts in zip(g.get("starters") or [], g.get("starters_points") or []):
+                        if float(spts or 0.0) != 0.0 or not pid or str(pid) == "0":
+                            continue
+                        rec = sleeper_index.get(str(pid)) or {}
+                        nfl_tm = str(rec.get("team") or "").upper()
+                        inj = str(rec.get("injury_status") or "").lower()
+                        pos = str(rec.get("position") or "").upper()
+                        if (not nfl_tm) or (nfl_tm in teams_played) or inj in ("out", "ir", "pup", "sus"):
+                            continue
+                        if pos == "K":
+                            rem_mu += 8.2
+                            rem_var += 3.8 ** 2
+                            rem_cnt += 1
+                        elif pos == "DEF":
+                            rem_mu += 7.8
+                            rem_var += 4.5 ** 2
+                            rem_cnt += 1
+                        elif pos in ("QB", "RB", "WR", "TE"):
+                            v = _resolve_val(str(pid), sleeper_index, val_universe)
+                            rem_mu += float(v["thesisPpg"]) if v else 5.5
+                            rem_var += (float(v["weeklySd"]) if v else 3.5) ** 2
+                            rem_cnt += 1
+                    wk_ovr[rid] = {
+                        "banked": round(banked, 2),
+                        "remMu": round(rem_mu, 2),
+                        "remSd": round(math.sqrt(rem_var), 2) if rem_var > 0 else 0.0,
+                        "remCount": rem_cnt,
+                        "week": w,
+                    }
+                live_overrides[idx] = wk_ovr
+
         if not pairs and len(roster_ids) >= 2:
             # Deterministic round-robin rotation fallback
             rot = roster_ids[idx % len(roster_ids) :] + roster_ids[: idx % len(roster_ids)]
@@ -283,7 +403,18 @@ def _build_remaining_schedule(
                 pairs.append((rot[i], rot[i + 1]))
         if pairs:
             schedule.append(pairs)
-    return schedule
+    return schedule, live_overrides, live_week
+
+
+def _build_remaining_schedule(
+    league_id: str,
+    roster_ids: list[int],
+    current_week: int,
+    playoff_start: int,
+) -> list[list[tuple[int, int]]]:
+    """Fetch scheduled matchups for remaining regular-season weeks (or synthesize round-robin)."""
+    sched, _, _ = _build_remaining_schedule_with_live(league_id, roster_ids, current_week, playoff_start)
+    return sched
 
 
 def _fetch_transactions_summary(
@@ -415,12 +546,15 @@ def build_league_intelligence(
     """Build full Sleeper Portfolio Desk, Monte Carlo Odds, Bureau profiles, precedent trades, and roster flags."""
     league = snapshot.get("league") or {}
     league_id = str(league.get("league_id") or "")
-    cache_key = f"{league_id}|{tuple(snapshot.get('mine') or [])}|{id(val_universe)}|{current_week}|{draws}"
+    scoring = compile_sleeper_scoring(league)
+    cache_key = (
+        f"{league_id}|{tuple(snapshot.get('mine') or [])}|{id(val_universe)}"
+        f"|{current_week}|{draws}|{scoring.last_scored_leg}|{int(scoring.league_average_match)}"
+    )
     with _LOCK:
         hit = _INTEL_CACHE.get(cache_key)
         if hit and (time.time() - hit[0]) < SLEEPER_TTL:
             return hit[1]
-    scoring = compile_sleeper_scoring(league)
     market_idx = val_universe.get("marketIndex") or {}
 
     # Traded future picks (for dynasty portfolio net worth)
@@ -463,14 +597,18 @@ def build_league_intelligence(
         rid = int(team["roster_id"])
         rec_str = str(team.get("record") or "0-0")
         parts = rec_str.split("-")
-        wins = int(parts[0]) if parts and parts[0].isdigit() else 0
-        losses = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        wins = int(team["wins"]) if team.get("wins") is not None else (int(parts[0]) if parts and parts[0].isdigit() else 0)
+        losses = int(team["losses"]) if team.get("losses") is not None else (int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0)
+        ties = int(team["ties"]) if team.get("ties") is not None else (int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0)
         pf = float(team.get("pf") or 0.0)
+        reserve_ids = [str(x) for x in (team.get("reserve_ids") or []) if x]
 
         all_entries = (team.get("starters") or []) + (team.get("bench") or [])
         pids = [str(e[0]) for e in all_entries if isinstance(e, tuple) and e[0]]
 
-        mu, sd, opt_starters = optimal_lineup_stats(pids, scoring, sleeper_index, val_universe)
+        mu, sd, opt_starters = optimal_lineup_stats(
+            pids, scoring, sleeper_index, val_universe, reserve_ids=set(reserve_ids)
+        )
 
         # Portfolio Valuation (Players + Future Picks)
         player_intrinsic = 0
@@ -510,14 +648,14 @@ def build_league_intelligence(
         avg_age = round(sum(ages) / len(ages), 1) if ages else 26.0
 
         act = activity.get(rid, {"trades": 0, "waivers": 0})
-        games_played = max(1, wins + losses)
-        win_pct = wins / games_played
+        games_played = max(1.0, wins + losses + ties)
+        win_pct = (wins + 0.5 * ties) / games_played
         # Bureau archetype & pressure score (0..100)
         if act["trades"] >= 3:
             archetype = "AGGRESSIVE"
         elif scoring.is_dynasty and avg_age <= 24.8 and win_pct < 0.45:
             archetype = "REBUILDING"
-        elif win_pct >= 0.60 and avg_age >= 26.2:
+        elif win_pct >= 0.55 and avg_age >= 26.2:
             archetype = "WIN-NOW"
         elif act["waivers"] >= 14:
             archetype = "ACTIVE WIRE"
@@ -538,11 +676,15 @@ def build_league_intelligence(
                 "record": rec_str,
                 "wins": wins,
                 "losses": losses,
+                "ties": ties,
+                "h2hRecord": team.get("h2h_record"),
+                "medianRecord": team.get("median_record"),
                 "pf": round(pf, 1),
                 "weeklyMu": mu,
                 "weeklySd": sd,
                 "optStarters": opt_starters,
                 "playerIds": pids,
+                "reserveIds": reserve_ids,
                 "assets": assets,
                 "picks": pick_counts.get(rid, []),
                 "picksValue": picks_val,
@@ -559,21 +701,53 @@ def build_league_intelligence(
             }
         )
 
-    # Real-league Monte Carlo championship odds!
-    rem_sched = _build_remaining_schedule(league_id, roster_ids, current_week, scoring.playoff_week_start)
+    # Real-league Monte Carlo championship odds (honoring League Median, live scores, and reseeding)!
+    start_wk = (scoring.last_scored_leg + 1) if scoring.last_scored_leg > 0 else current_week
+    rem_sched, live_ovr, live_week = _build_remaining_schedule_with_live(
+        league_id,
+        roster_ids,
+        start_wk,
+        scoring.playoff_week_start,
+        sleeper_index=sleeper_index,
+        val_universe=val_universe,
+    )
     mc_odds = simulate_league_odds(
         teams_enriched,
         remaining_matchups=rem_sched,
         playoff_teams=scoring.playoff_teams,
+        league_average_match=scoring.league_average_match,
+        playoff_seed_type=scoring.playoff_seed_type,
+        live_week_overrides=live_ovr,
         draws=draws,
     )
+    wk0_ovr = live_ovr.get(0) or {}
     for t in teams_enriched:
-        o = mc_odds.get(t["roster_id"], {"titlePct": 0.0, "playoffPct": 0.0, "expWins": float(t["wins"])})
+        rid_t = t["roster_id"]
+        o = mc_odds.get(rid_t, {"titlePct": 0.0, "playoffPct": 0.0, "byePct": 0.0, "expWins": float(t["wins"]), "expMedWins": 0.0})
         t["titlePct"] = o["titlePct"]
         t["playoffPct"] = o["playoffPct"]
+        t["byePct"] = o.get("byePct", 0.0)
         t["expWins"] = o["expWins"]
+        t["expMedWins"] = o.get("expMedWins", 0.0)
+        lv = wk0_ovr.get(rid_t)
+        if lv:
+            t["liveWeekPts"] = lv["banked"]
+            t["liveWeekProj"] = round(lv["banked"] + lv["remMu"], 1)
+            t["liveRemStarters"] = lv["remCount"]
+        else:
+            t["liveWeekPts"] = None
+            t["liveWeekProj"] = None
+            t["liveRemStarters"] = 0
 
-    teams_enriched.sort(key=lambda x: (-x["titlePct"], -x["intrinsicValue"]))
+    teams_enriched.sort(
+        key=lambda x: (
+            -x["titlePct"],
+            -x["playoffPct"],
+            -(x["wins"] + 0.5 * x["ties"]),
+            -x["pf"],
+            -x["intrinsicValue"],
+        )
+    )
 
     # Roster flags & League Trade Targets (Build Step 3!)
     mine_teams = [t for t in teams_enriched if t["isMine"]]
@@ -653,6 +827,8 @@ def build_league_intelligence(
         "teams": teams_enriched,
         "mine": mine_teams[0] if mine_teams else None,
         "remainingSchedule": rem_sched,
+        "liveWeek": live_week,
+        "liveWeekOverrides": live_ovr,
         "precedentTrades": precedent_trades,
         "flags": flags,
         "tradeTargets": targets[:8],
@@ -759,13 +935,22 @@ def evaluate_trade_sandbox(
             elif rid == team_b_rid:
                 # Team B receives Side A, sends Side B
                 pids = [p for p in pids if p not in b_sids] + [p for p in a_sids if p not in pids]
-            mu, sd, _ = optimal_lineup_stats(pids, scoring, sleeper_index, val_universe)
+            mu, sd, _ = optimal_lineup_stats(
+                pids,
+                scoring,
+                sleeper_index,
+                val_universe,
+                reserve_ids=set(t.get("reserveIds") or []),
+            )
             mod_teams.append({**t, "weeklyMu": mu, "weeklySd": sd})
 
         after_odds = simulate_league_odds(
             mod_teams,
             remaining_matchups=league_intel["remainingSchedule"],
             playoff_teams=scoring.playoff_teams,
+            league_average_match=scoring.league_average_match,
+            playoff_seed_type=scoring.playoff_seed_type,
+            live_week_overrides=league_intel.get("liveWeekOverrides"),
             draws=league_intel.get("draws", 2000),
         )
         for t in orig_teams:

@@ -322,7 +322,7 @@ def compute_valuations(
     effective_sf = sc.is_superflex if scoring is not None else th.superflex
     num_qbs = 2 if effective_sf else 1
 
-    cache_key = f"{th.to_json()}|{sc.format_badge}|{effective_dynasty}|{num_qbs}"
+    cache_key = f"{th.to_json()}|{sc.format_badge}|{effective_dynasty}|{num_qbs}|{int(sc.league_average_match)}"
     with _CACHE_LOCK:
         hit = _VAL_CACHE.get(cache_key)
         if hit is not None:
@@ -582,10 +582,11 @@ def compute_valuations(
 
         # Lever 6: Volume vs Big-Play Efficiency tilt
         ve_tilt = 1.0 + t_ve * ((pcts["efficiency"] - pcts["volume"]) / 100.0) * 0.24
-        # Lever 5: Ceiling vs Floor (reward/penalize weekly σ relative to positional avg)
+        # Lever 5: Ceiling vs Floor + League Median floor/consistency scoring premium
         sd_delta = rec["weeklySd"] - pos_avg_sd.get(pos, 7.0)
+        median_cf_adj = (-0.28 * 0.42 * sd_delta) if sc.league_average_match else 0.0
         cf_ppg_adj = t_ceil * 0.42 * sd_delta
-        eff_ppg0 = max(0.5, rec["thesisPpg"] + cf_ppg_adj)
+        eff_ppg0 = max(0.5, rec["thesisPpg"] + median_cf_adj + cf_ppg_adj)
 
         # Lever 1: RB Cliff positional macro tilt (Zero-RB discounts RB relative to WR)
         pos_macro = 1.0
@@ -673,7 +674,7 @@ def compute_valuations(
             return int(round(max(floor_val, raw)))
 
         # Step-by-step auditable CPA Valuation Bridge (reconciles to the exact point!)
-        eff_ppg_no_gut = max(0.5, rec["basePpg"] * (rec["thesisPpg"] / max(0.01, rec["basePpg"] * rec["teamMult"] * rec["nudgeMult"])) + cf_ppg_adj)
+        eff_ppg_no_gut = max(0.5, rec["basePpg"] * (rec["thesisPpg"] / max(0.01, rec["basePpg"] * rec["teamMult"] * rec["nudgeMult"])) + median_cf_adj)
         pv_base_healthy, _, _, _ = _project_pv(eff_ppg_no_gut, 1.0, 1.0, 1.0, record_flows=False)
         pv_gut_healthy, _, _, _ = _project_pv(eff_ppg0, 1.0, 1.0, 1.0, record_flows=False)
         pv_after_avail, _, _, _ = _project_pv(eff_ppg0, ros_avail, 1.0, y1_rec_mult, record_flows=False)
@@ -900,6 +901,7 @@ def compute_valuations(
         "shareToken": th.to_share_token(),
         "mode": "dynasty" if effective_dynasty else "redraft",
         "superflex": effective_sf,
+        "leagueAverageMatch": sc.league_average_match,
     }
     with _CACHE_LOCK:
         if len(_VAL_CACHE) > 24:

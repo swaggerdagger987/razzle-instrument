@@ -16,6 +16,9 @@ class LeagueScoring:
     num_teams: int = 12
     playoff_teams: int = 6
     playoff_week_start: int = 15
+    league_average_match: bool = False
+    playoff_seed_type: int = 0
+    last_scored_leg: int = 0
     rec: float = 1.0
     bonus_rec_te: float = 0.0
     pass_yd: float = 0.04
@@ -64,7 +67,8 @@ class LeagueScoring:
             else ("Half PPR" if abs(self.rec - 0.5) < 1e-6 else ("Std" if self.rec == 0 else f"{self.rec:g}PPR"))
         )
         tep = f" · +{self.bonus_rec_te:g} TEP" if self.bonus_rec_te > 0 else ""
-        return f"{self.num_teams}T {kind} · {qb} · {ppr}{tep}"
+        med = " · Median" if self.league_average_match else ""
+        return f"{self.num_teams}T {kind} · {qb} · {ppr}{tep}{med}"
 
     def score_stat_row(self, row: dict[str, Any]) -> float:
         """Compute exact fantasy points for a player stat row under compiled rules."""
@@ -128,6 +132,9 @@ class LeagueScoring:
             "numQbs": self.num_qbs,
             "playoffTeams": self.playoff_teams,
             "playoffWeekStart": self.playoff_week_start,
+            "leagueAverageMatch": self.league_average_match,
+            "playoffSeedType": self.playoff_seed_type,
+            "lastScoredLeg": self.last_scored_leg,
             "rec": self.rec,
             "bonusRecTe": self.bonus_rec_te,
             "passTd": self.pass_td,
@@ -182,6 +189,9 @@ def compile_sleeper_scoring(league: dict[str, Any] | None) -> LeagueScoring:
         num_teams=int(league.get("total_rosters") or st.get("num_teams") or 12),
         playoff_teams=int(st.get("playoff_teams") or 6),
         playoff_week_start=int(st.get("playoff_week_start") or 15),
+        league_average_match=bool(int(st.get("league_average_match") or 0)),
+        playoff_seed_type=int(st.get("playoff_seed_type") or 0),
+        last_scored_leg=int(st.get("last_scored_leg") or 0),
         rec=f("rec", 1.0),
         bonus_rec_te=f("bonus_rec_te", 0.0),
         pass_yd=f("pass_yd", 0.04),

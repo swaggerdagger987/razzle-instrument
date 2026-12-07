@@ -20,14 +20,13 @@ _LOCK = threading.Lock()
 _MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _NAME_CLEAN = re.compile(r"[^a-z0-9]+")
-_SUFFIXES = (" jr", " sr", " iii", " ii", " iv", " v")
+_SUFFIX_RE = re.compile(r"(?:\s+(?:jr|sr|ii|iii|iv|v))+$")
 
 
 def norm_name(name: str) -> str:
-    text = (name or "").strip().lower()
-    for suf in _SUFFIXES:
-        if text.endswith(suf):
-            text = text[: -len(suf)].strip()
+    text = re.sub(r"[^a-z0-9\s]+", " ", (name or "").strip().lower())
+    text = re.sub(r"\s+", " ", text).strip()
+    text = _SUFFIX_RE.sub("", text).strip()
     return _NAME_CLEAN.sub("", text)
 
 
