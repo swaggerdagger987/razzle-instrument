@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -19,7 +20,7 @@ from typing import Any
 from razzle.market import norm_name
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.environ.get("RAZZLE_DATA_DIR") or (ROOT / "data"))
 HEADSHOT_DIR = DATA_DIR / "headshots"
 SLEEPER_RAW_PATH = DATA_DIR / "sleeper_players_nfl.json"
 

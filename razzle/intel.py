@@ -25,7 +25,7 @@ from typing import Any
 from razzle.market import norm_name
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.environ.get("RAZZLE_DATA_DIR") or (ROOT / "data"))
 INTEL_DIR = DATA_DIR / "intel"
 INTEL_DB_PATH = INTEL_DIR / "intel.db"
 SLEEPER_RAW_PATH = DATA_DIR / "sleeper_players_nfl.json"

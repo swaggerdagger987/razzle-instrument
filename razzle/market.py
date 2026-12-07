@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CACHE_DIR = ROOT / "data" / "market_cache"
+CACHE_DIR = Path(os.environ.get("RAZZLE_DATA_DIR") or (ROOT / "data")) / "market_cache"
 TTL_SECONDS = 6 * 3600  # 6 hours
 
 _LOCK = threading.Lock()

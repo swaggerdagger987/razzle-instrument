@@ -20,10 +20,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+DATA = Path(os.environ.get("RAZZLE_DATA_DIR") or (ROOT / "data"))
 DB_PATH = DATA / "razzle.db"
 HOST = "0.0.0.0"
-PORT = 8080
+PORT = int(os.environ.get("PORT", "8080"))
 PBKDF2_ROUNDS = 200_000
 STATIC_EXT = {".html", ".css", ".js", ".json", ".md", ".txt"}
 PLAYER_CSS = ROOT / "player.css"
@@ -2216,6 +2216,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(img_bytes)))
             self.end_headers()
             self.wfile.write(img_bytes)
+            return
+        if path == "/api/health":
+            self.send_json(200, {"ok": True, "service": "razzle-instrument", "season": 2026})
             return
         if path == "/api/intel/status":
             from razzle.intel import get_poller_status

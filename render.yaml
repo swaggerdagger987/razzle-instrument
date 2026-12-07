@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: razzle-instrument
+    runtime: python
+    plan: starter
+    autoDeploy: true
+    buildCommand: "python3 --version"
+    startCommand: "python3 app.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: RAZZLE_BASE_URL
+        value: "https://razzle.lol"
