@@ -25,7 +25,7 @@ DB_PATH = DATA / "razzle.db"
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8080"))
 PBKDF2_ROUNDS = 200_000
-STATIC_EXT = {".html", ".css", ".js", ".json", ".md", ".txt"}
+STATIC_EXT = {".html", ".css", ".js", ".json", ".md", ".txt", ".svg", ".png"}
 PLAYER_CSS = ROOT / "player.css"
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -34,7 +34,23 @@ CONTENT_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".png": "image/png",
 }
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+    '<rect width="48" height="48" rx="12" fill="#ede0cf"/>'
+    '<path d="M10 15L14 6l8 5c3-.8 6-.8 9 0l8-5 4 9c1.8 3.6 2 7.5 1.2 11.4C42.8 35.8 34.4 42 24 42S5.2 35.8 3.8 26.4C3 22.5 3.2 18.6 5 15z" '
+    'fill="#d97757" stroke="#2d1f14" stroke-width="2.6" stroke-linejoin="round"/>'
+    '<path d="M24 10v7M17 12l2.2 5.5M31 12l-2.2 5.5" stroke="#2d1f14" stroke-width="2.6" stroke-linecap="round"/>'
+    '<path d="M7 24h5.5M8 29h4.5M41 24h-5.5M40 29h-4.5" stroke="#2d1f14" stroke-width="2.4" stroke-linecap="round"/>'
+    '<ellipse cx="24" cy="31" rx="9.5" ry="6.5" fill="#f7efe5" stroke="#2d1f14" stroke-width="2.2"/>'
+    '<path d="M13.5 22.5h7.5M27 22.5h7.5" stroke="#2d1f14" stroke-width="2.6" stroke-linecap="round"/>'
+    '<circle cx="17.2" cy="24.3" r="1.7" fill="#2d1f14"/><circle cx="30.8" cy="24.3" r="1.7" fill="#2d1f14"/>'
+    '<path d="M21 28.5h6l-3 3.4z" fill="#2d1f14"/>'
+    '<path d="M20.5 34.2c1.6 1.5 5.4 1.5 7 0" fill="none" stroke="#2d1f14" stroke-width="2.1" stroke-linecap="round"/>'
+    '</svg>'
+).encode("utf-8")
 KEY_MISSING = "The key is not set."
 POS_NFL_STATS = {
     "QB": ("gp", "ppr", "ppg", "py", "ptd", "ry", "rtd", "td"),
@@ -2225,6 +2241,21 @@ class Handler(BaseHTTPRequestHandler):
 
             self.send_json(200, get_poller_status())
             return
+        if path == "/favicon.ico":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(FAVICON_SVG)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(FAVICON_SVG)
+            return
+        if path in ("/preview", "/preview/"):
+            self.serve_static("/showcase/index.html")
+            return
+        if path == "/showcase" or path.startswith("/showcase/"):
+            self.serve_static(path)
+            return
         if path.startswith("/design") or path in ("/shell.css", "/player.css"):
             self.serve_static(path)
             return
@@ -2791,7 +2822,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(404, layout("Missing", "<p>That file is not here.</p>"))
             return
         raw = target.read_bytes()
-        data, is_gz = self._maybe_gzip(raw)
+        if target.suffix.lower() == ".png":
+            data, is_gz = raw, False
+        else:
+            data, is_gz = self._maybe_gzip(raw)
         ctype = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -2812,7 +2846,11 @@ def resolve_static(path):
     if path == "/player.css":
         candidate = (ROOT / "player.css").resolve()
         return candidate if candidate.is_file() else None
-    roots = (("/screener", ROOT / "screener"), ("/design", ROOT / "design"))
+    roots = (
+        ("/screener", ROOT / "screener"),
+        ("/design", ROOT / "design"),
+        ("/showcase", ROOT / "showcase"),
+    )
     for prefix, folder in roots:
         if path != prefix and not path.startswith(prefix + "/"):
             continue
@@ -2825,7 +2863,8 @@ def resolve_static(path):
             candidate = candidate / "index.html"
         if not candidate.is_file():
             return None
-        if candidate.suffix.lower() not in STATIC_EXT:
+        allowed_ext = {".html", ".css", ".js", ".svg", ".png"} if prefix == "/showcase" else STATIC_EXT
+        if candidate.suffix.lower() not in allowed_ext:
             return None
         return candidate
     return None

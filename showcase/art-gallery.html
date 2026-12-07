@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Razzle Art Gallery — Mascot &amp; Sunday Comic Craft Sheet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Luckiest+Guy&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --sand: #ede0cf;
+      --sand-warm: #e5d5c3;
+      --card: #f7efe5;
+      --espresso: #1a110a;
+      --ink: #2d1f14;
+      --ink-medium: #5c4a3d;
+      --ink-light: #8a7565;
+      --terracotta: #d97757;
+      --mustard: #ffc857;
+      --teal: #2ec4b6;
+      --font-display: "Luckiest Guy", Impact, sans-serif;
+      --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --font-hand: "Caveat", cursive;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--sand);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      line-height: 1.5;
+      padding: 40px 28px 80px;
+    }
+
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      padding-bottom: 24px;
+      margin-bottom: 36px;
+      border-bottom: 1px solid rgba(45, 31, 20, 0.16);
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-slot {
+      width: 48px;
+      height: 48px;
+      flex-shrink: 0;
+    }
+
+    .kicker {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-light);
+      margin-bottom: 4px;
+    }
+
+    h1 {
+      font-family: var(--font-display);
+      font-size: clamp(28px, 3.6vw, 42px);
+      font-weight: 400;
+      letter-spacing: 0.03em;
+      line-height: 1.05;
+      color: var(--ink);
+    }
+
+    .hand-note {
+      font-family: var(--font-hand);
+      font-size: 24px;
+      color: var(--ink-medium);
+      transform: rotate(-1.5deg);
+    }
+
+    .qa-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 32px;
+    }
+
+    .qa-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--card);
+      border: 1px solid rgba(45, 31, 20, 0.16);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .qa-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--teal);
+    }
+
+    .qa-dot--err {
+      background: #e63946;
+    }
+
+    .gallery-list {
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+
+    .art-row {
+      background: var(--card);
+      border: 1px solid rgba(45, 31, 20, 0.14);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+
+    .art-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 22px;
+      border-bottom: 1px solid rgba(45, 31, 20, 0.1);
+    }
+
+    .art-meta h2 {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .art-meta .vb {
+      font-size: 12px;
+      color: var(--ink-light);
+    }
+
+    .art-meta .desc {
+      font-size: 12px;
+      color: var(--ink-medium);
+      flex-basis: 100%;
+    }
+
+    .surface-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    @media (max-width: 840px) {
+      .surface-pair {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .surface {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 36px 24px 30px;
+      min-height: 220px;
+    }
+
+    .surface--sand {
+      background: var(--sand);
+      border-right: 1px solid rgba(45, 31, 20, 0.1);
+    }
+
+    .surface--espresso {
+      background: var(--espresso);
+      color: var(--sand);
+    }
+
+    .surface-tag {
+      position: absolute;
+      top: 12px;
+      left: 14px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      opacity: 0.65;
+    }
+
+    .svg-stage {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .svg-stage svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-width: 440px;
+    }
+
+    .svg-stage--brand {
+      gap: 20px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+    }
+
+    .brand-size {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      opacity: 0.72;
+    }
+
+    /* Baseline attachment proofs for peekingTiger & footerNapTiger */
+    .peek-proof {
+      width: 100%;
+      max-width: 300px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .peek-proof svg {
+      width: 220px;
+      margin-bottom: -2px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .mock-card {
+      width: 100%;
+      background: var(--card);
+      color: var(--ink);
+      border: 2px solid var(--ink);
+      border-top: 6px solid var(--terracotta);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: 3px 3px 0 var(--ink);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .surface--espresso .mock-card {
+      box-shadow: 3px 3px 0 rgba(217, 119, 87, 0.45);
+    }
+
+    .nap-proof {
+      width: 100%;
+      max-width: 300px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .nap-proof svg {
+      width: 260px;
+      margin-bottom: -3px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .mock-cta {
+      width: 100%;
+      text-align: center;
+      background: var(--terracotta);
+      color: #f7efe5;
+      border: 2px solid var(--ink);
+      border-radius: 999px;
+      padding: 12px 24px;
+      font-family: var(--font-display);
+      font-size: 17px;
+      letter-spacing: 0.04em;
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    .surface--espresso .mock-cta {
+      border-color: var(--sand);
+      box-shadow: 3px 3px 0 rgba(237, 224, 207, 0.35);
+    }
+
+    /* =======================================================================
+       Razzle SVG Idle Animations (shared contract with showcase.css)
+       ======================================================================= */
+    @keyframes rz-blink-kf {
+      0%, 91%, 96%, 100% { transform: scaleY(1); }
+      93.5% { transform: scaleY(0.08); }
+    }
+
+    @keyframes rz-tail-kf {
+      0%, 100% { transform: rotate(-4deg); }
+      50% { transform: rotate(5deg); }
+    }
+
+    @keyframes rz-steam-kf {
+      0% { transform: translateY(4px) translateX(0); opacity: 0; }
+      30% { opacity: 0.72; }
+      70% { opacity: 0.48; }
+      100% { transform: translateY(-12px) translateX(3px); opacity: 0; }
+    }
+
+    @keyframes rz-float-kf {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-3.5px); }
+    }
+
+    @keyframes rz-zzz-kf {
+      0% { transform: translate(0, 6px) scale(0.85); opacity: 0; }
+      25% { opacity: 0.95; }
+      80% { opacity: 0.7; }
+      100% { transform: translate(6px, -10px) scale(1.06); opacity: 0; }
+    }
+
+    .rz-blink {
+      animation: rz-blink-kf 5.6s ease-in-out infinite;
+    }
+
+    .rz-tail {
+      animation: rz-tail-kf 4.2s ease-in-out infinite;
+    }
+
+    .rz-steam {
+      animation: rz-steam-kf 3.2s ease-in-out infinite;
+    }
+
+    .rz-float {
+      animation: rz-float-kf 3.6s ease-in-out infinite;
+    }
+
+    .rz-zzz {
+      animation: rz-zzz-kf 2.8s ease-out infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .rz-blink, .rz-tail, .rz-steam, .rz-float, .rz-zzz {
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand-row">
+        <div class="brand-slot" id="header-brand"></div>
+        <div>
+          <div class="kicker">Razzle.lol · Mascot &amp; Editorial Sunday Comic Craft Sheet</div>
+          <h1>Razzle Art Gallery</h1>
+        </div>
+      </div>
+      <div class="hand-note">"relax. i already checked the tape."</div>
+    </header>
+
+    <section class="qa-bar" id="qa-bar" aria-label="SVG craft diagnostics"></section>
+
+    <main class="gallery-list" id="gallery"></main>
+  </div>
+
+  <script src="./mascot.js"></script>
+  <script>
+    (function () {
+      const art = window.RazzleArt;
+      if (!art) {
+        document.getElementById('gallery').textContent = 'Error: window.RazzleArt not loaded.';
+        return;
+      }
+
+      function scopeSvgIds(svg, prefix) {
+        return svg
+          .replace(/\bid="([^"]+)"/g, 'id="' + prefix + '-$1"')
+          .replace(/url\(#([^)]+)\)/g, 'url(#' + prefix + '-$1)');
+      }
+
+      document.getElementById('header-brand').innerHTML = scopeSvgIds(art.brandMark(), 'hdr');
+
+      const specs = [
+        {
+          key: 'brandMark',
+          title: '01 · brandMark()',
+          viewBox: '0 0 48 48',
+          desc: 'Lean, iconic Razzle Bengal tiger head mark for navbar & favicon — tested at 24px, 32px, 48px, and 128px.',
+          mode: 'brand'
+        },
+        {
+          key: 'heroTiger',
+          title: '02 · heroTiger()',
+          viewBox: '0 0 460 360',
+          desc: 'Centerpiece Garfield sofa-king lounge pose, vintage stitched football, steaming espresso mug, swaying striped tail.'
+        },
+        {
+          key: 'peekingTiger',
+          title: '03 · peekingTiger()',
+          viewBox: '0 0 260 150',
+          desc: 'Peeking lazily over the card edge — striped paws hooked flush at y=148, half-lidded eyes glancing down at stats.',
+          mode: 'peek'
+        },
+        {
+          key: 'comicPanel1',
+          title: '04 · comicPanel1() — Tuesday 11:42 PM',
+          viewBox: '0 0 400 280',
+          desc: 'Chaotic vibrating panic notifications ("BREAKING?", "TRADE HIM?!", 94 unread) while Razzle lounges unbothered with espresso.'
+        },
+        {
+          key: 'comicPanel2',
+          title: '05 · comicPanel2() — Wednesday 8:05 AM (Quiet Math)',
+          viewBox: '0 0 400 280',
+          desc: 'Razzle leaning over a clean drafting desk, one claw gently tapping the modular valuation bridge (QB, RB, WR, IR).'
+        },
+        {
+          key: 'comicPanel3',
+          title: '06 · comicPanel3() — Sunday 1:00 PM',
+          viewBox: '0 0 400 280',
+          desc: 'Tiny dark sunglasses tipped halfway down his nose, casually sliding an ACCEPTED trade slip beside a golden trophy mug.'
+        },
+        {
+          key: 'warRoomTiger',
+          title: '07 · warRoomTiger() — Deep Espresso War Room',
+          viewBox: '0 0 420 300',
+          desc: 'Warm terracotta/mustard rim-lit Chief of Staff standing beside a glowing chalk X\'s-and-O\'s playboard.'
+        },
+        {
+          key: 'footerNapTiger',
+          title: '08 · footerNapTiger() — Chill Closer',
+          viewBox: '0 0 300 115',
+          desc: 'Curled peacefully napping flush along y=112, head tucked on paws, striped tail draped lazily, animated z z z.',
+          mode: 'nap'
+        }
+      ];
+
+      // Programmatic ID uniqueness & spec audit
+      const seenIds = new Map();
+      const dupIds = [];
+      let methodsOk = 0;
+
+      specs.forEach((spec) => {
+        const fn = art[spec.key];
+        if (typeof fn !== 'function') return;
+        const svg = fn();
+        methodsOk++;
+        const idMatches = svg.matchAll(/\bid="([^"]+)"/g);
+        for (const m of idMatches) {
+          const id = m[1];
+          if (seenIds.has(id)) {
+            dupIds.push(id + ' (' + seenIds.get(id) + ' & ' + spec.key + ')');
+          } else {
+            seenIds.set(id, spec.key);
+          }
+        }
+      });
+
+      const qaBar = document.getElementById('qa-bar');
+      const pills = [
+        { ok: methodsOk === 8, text: 'Methods: ' + methodsOk + ' / 8 loaded' },
+        { ok: dupIds.length === 0, text: dupIds.length === 0 ? 'Unique SVG <defs> IDs: ' + seenIds.size + ' (0 clashes)' : 'Duplicate IDs: ' + dupIds.join(', ') },
+        { ok: true, text: 'Dual Surface Proof: Sand #ede0cf + Espresso #1a110a' }
+      ];
+      qaBar.innerHTML = pills.map((p) =>
+        '<div class="qa-pill"><span class="qa-dot' + (p.ok ? '' : ' qa-dot--err') + '"></span>' + p.text + '</div>'
+      ).join('');
+
+      const gallery = document.getElementById('gallery');
+
+      function renderInner(spec, svg, surfaceKey) {
+        if (spec.mode === 'brand') {
+          return '<div class="svg-stage svg-stage--brand">' +
+            [24, 32, 48, 128].map((sz) =>
+              '<div class="brand-size"><div style="width:' + sz + 'px;height:' + sz + 'px">' +
+              scopeSvgIds(svg, surfaceKey + '-b' + sz) + '</div><span>' + sz + 'px</span></div>'
+            ).join('') +
+            '</div>';
+        }
+        const scoped = scopeSvgIds(svg, surfaceKey);
+        if (spec.mode === 'peek') {
+          return '<div class="peek-proof">' + scoped +
+            '<div class="mock-card"><strong>BIJAN ROBINSON · RB · ATL</strong><span>9,480</span></div></div>';
+        }
+        if (spec.mode === 'nap') {
+          return '<div class="nap-proof">' + scoped +
+            '<div class="mock-cta">OPEN THE SCREENER →</div></div>';
+        }
+        return '<div class="svg-stage">' + scoped + '</div>';
+      }
+
+      gallery.innerHTML = specs.map((spec) => {
+        const svg = art[spec.key]();
+        return '<article class="art-row" data-art-key="' + spec.key + '">' +
+          '<div class="art-meta">' +
+            '<h2>' + spec.title + '</h2>' +
+            '<span class="vb">viewBox="' + spec.viewBox + '"</span>' +
+            '<p class="desc">' + spec.desc + '</p>' +
+          '</div>' +
+          '<div class="surface-pair">' +
+            '<div class="surface surface--sand"><span class="surface-tag">Anthropic Sand · #ede0cf</span>' + renderInner(spec, svg, 'sand') + '</div>' +
+            '<div class="surface surface--espresso"><span class="surface-tag">Deep Espresso · #1a110a</span>' + renderInner(spec, svg, 'esp') + '</div>' +
+          '</div>' +
+        '</article>';
+      }).join('');
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Razzle — Sunday Comics. Front-Office Math.</title>
+  <meta name="description" content="The fantasy football research lab. Four-pillar dynasty valuations, eight gut levers, and six film-room specialists who already know your league. Forever free screener.">
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Luckiest+Guy&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/showcase/showcase.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("razzle_showcase_theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <!-- Subtle archival newsprint grain overlay -->
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <!-- GPU-composited Deep Espresso backdrop that smoothly morphs in during Act V War Room -->
+  <div class="war-backdrop" id="warBackdrop" aria-hidden="true"></div>
+
+  <!-- Floating Translucent Sticky Glass Navbar -->
+  <header class="nav-wrap" id="siteNav">
+    <nav class="nav-pill" aria-label="Primary navigation">
+      <a class="nav-brand" href="#hero" aria-label="Razzle home">
+        <span class="nav-mark" data-art="brandMark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="32" height="32"><circle cx="24" cy="24" r="20" fill="#d97757" stroke="#2d1f14" stroke-width="2.5"/></svg>
+        </span>
+        <span class="nav-wordmark">RAZZLE</span>
+        <span class="nav-domain">razzle.lol</span>
+      </a>
+
+      <div class="nav-links" role="navigation">
+        <a href="#assembly" class="nav-link">Assembly</a>
+        <a href="#strip" class="nav-link">Sunday Strip</a>
+        <a href="#soundboard" class="nav-link">Soundboard</a>
+        <a href="#war-room" class="nav-link">War Room</a>
+      </div>
+
+      <div class="nav-actions">
+        <button type="button" class="theme-flip" id="themeToggle" aria-label="Toggle Sand and Espresso theme" aria-pressed="false">
+          <span class="theme-flip-dot" aria-hidden="true"></span>
+          <span class="theme-flip-label" id="themeLabel">Espresso</span>
+        </button>
+        <a href="/" class="btn-tactile btn-nav-cta">Open App <span aria-hidden="true">→</span></a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="page-shell">
+
+    <!-- =========================================================
+         ACT I: HERO — "SUNDAY COMICS. FRONT-OFFICE MATH."
+    ========================================================== -->
+    <section class="act-hero" id="hero">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span>FANTASY FOOTBALL RESEARCH LAB · FOREVER FREE SCREENER</span>
+          </div>
+
+          <h1 class="hero-title">
+            <span class="hero-title-line">SUNDAY COMICS.</span>
+            <span class="hero-title-line hero-title-accent">FRONT-OFFICE MATH.</span>
+          </h1>
+
+          <p class="hero-sub">
+            A four-pillar valuation engine, eight gut levers, and six film-room specialists
+            who already know your league — dressed like the funnies.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#assembly" class="btn-tactile btn-primary">
+              Watch It Assemble <span aria-hidden="true">↓</span>
+            </a>
+            <a href="/" class="btn-quiet">
+              Open Live App <span aria-hidden="true">→</span>
+            </a>
+          </div>
+
+          <div class="hero-aside" aria-hidden="true">
+            <span class="hand-note">relax. i already checked the tape.</span>
+            <svg class="hand-arrow" viewBox="0 0 88 26" width="76" height="22" fill="none">
+              <path d="M4 18 C 28 22, 56 16, 80 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="M72 4 L 82 6.5 L 75 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div class="hero-proof">
+            <span>4-PILLAR CBV ENGINE</span>
+            <span class="proof-sep" aria-hidden="true">·</span>
+            <span>SLEEPER LEAGUE SYNC</span>
+            <span class="proof-sep" aria-hidden="true">·</span>
+            <span>W14 LIVE INTEL BRIDGE</span>
+          </div>
+        </div>
+
+        <div class="hero-stage" id="heroStage">
+          <div class="hero-halo" aria-hidden="true"></div>
+          <div class="hero-art-layer" id="heroArtLayer" data-art="heroTiger" role="img" aria-label="Razzle the Bengal tiger lounging calmly with a football and steaming espresso">
+            <svg viewBox="0 0 460 360" class="art-placeholder"><rect x="40" y="60" width="380" height="240" rx="24" fill="none" stroke="currentColor" stroke-dasharray="6 6" opacity="0.2"/></svg>
+          </div>
+          <a href="#assembly" class="sticker-float hero-sticker" title="Inspect Bijan Robinson's valuation anatomy">
+            <span class="sticker-pos pos-rb">RB</span>
+            <span class="sticker-text">BIJAN · 9,480 EQV</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="scroll-cue" aria-hidden="true">
+        <span class="scroll-cue-label">SCROLL TO ASSEMBLE</span>
+        <span class="scroll-cue-line"></span>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT II: SIGNATURE APPLE EXPLODED ASSEMBLY (380vh sticky track)
+    ========================================================== -->
+    <section class="act-assembly" id="assembly" aria-label="Interactive exploded player valuation card assembly">
+      <div class="assembly-sticky" id="assemblySticky">
+        <!-- Slim top bar -->
+        <div class="assembly-topbar">
+          <div class="assembly-topbar-left">
+            <span class="section-kicker">01 / THE INSTRUMENT</span>
+            <h2 class="assembly-mini-title">ANATOMY OF A CALL.</h2>
+          </div>
+
+          <div class="player-switch" role="tablist" aria-label="Select player anatomy case study">
+            <button type="button" class="player-switch-btn is-active" data-player="bijan" role="tab" aria-selected="true">
+              <span class="pos-pip pos-rb" aria-hidden="true"></span>
+              <span>Bijan Robinson</span>
+              <span class="switch-meta">RB · ATL</span>
+            </button>
+            <button type="button" class="player-switch-btn" data-player="puka" role="tab" aria-selected="false">
+              <span class="pos-pip pos-wr" aria-hidden="true"></span>
+              <span>Puka Nacua</span>
+              <span class="switch-meta">WR · Redraft IR</span>
+            </button>
+          </div>
+
+          <div class="assembly-telemetry" aria-live="polite">
+            <span class="telemetry-step" id="assemblyStepLabel">01 / 05 · CHASSIS</span>
+            <span class="telemetry-bar" aria-hidden="true"><span class="telemetry-fill" id="assemblyProgressFill"></span></span>
+            <span class="telemetry-pct" id="assemblyPct">00%</span>
+          </div>
+        </div>
+
+        <!-- Main 3-column assembly viewport -->
+        <div class="assembly-stage-grid">
+          <!-- Left: Clickable 5-chapter sticky rail -->
+          <aside class="chapter-rail" aria-label="Assembly chapters">
+            <button type="button" class="chapter-item is-active" data-chapter="0" data-target="0.12">
+              <span class="chapter-dot" aria-hidden="true"></span>
+              <span class="chapter-num">01</span>
+              <span class="chapter-name">Chassis</span>
+            </button>
+            <button type="button" class="chapter-item" data-chapter="1" data-target="0.36">
+              <span class="chapter-dot" aria-hidden="true"></span>
+              <span class="chapter-num">02</span>
+              <span class="chapter-name">Four Pillars</span>
+            </button>
+            <button type="button" class="chapter-item" data-chapter="2" data-target="0.60">
+              <span class="chapter-dot" aria-hidden="true"></span>
+              <span class="chapter-num">03</span>
+              <span class="chapter-name">Film &amp; Gut</span>
+            </button>
+            <button type="button" class="chapter-item" data-chapter="3" data-target="0.81">
+              <span class="chapter-dot" aria-hidden="true"></span>
+              <span class="chapter-num">04</span>
+              <span class="chapter-name">Live Intel</span>
+            </button>
+            <button type="button" class="chapter-item" data-chapter="4" data-target="0.96">
+              <span class="chapter-dot" aria-hidden="true"></span>
+              <span class="chapter-num">05</span>
+              <span class="chapter-name">Verdict</span>
+            </button>
+          </aside>
+
+          <!-- Center: 3D Perspective Exploded Player Valuation Card -->
+          <div class="card-viewport" id="cardViewport">
+            <div class="card-rig" id="cardRig">
+              <!-- Peeking Razzle Tiger slides up above top edge at 88%-100% -->
+              <div class="peeking-wrap" id="peekingWrap" aria-hidden="true">
+                <span class="peeking-note hand-note" id="peekingNote">all the math. none of the noise.</span>
+                <div class="peeking-art" data-art="peekingTiger">
+                  <svg viewBox="0 0 260 150" class="art-placeholder"></svg>
+                </div>
+              </div>
+
+              <!-- The Physical Valuation Card Shell -->
+              <article class="valuation-card" id="valuationCard" data-pos="rb">
+                <!-- Comic-ink lock-in border overlay (fades in smoothly at 88%-100% with zero layout shift) -->
+                <div class="card-ink-frame" id="cardInkFrame" aria-hidden="true"></div>
+
+                <!-- Layer 1: Top Stripe + Identity Chassis -->
+                <div class="card-stripe-track">
+                  <div class="card-stripe" id="cardStripe"></div>
+                </div>
+
+                <div class="layer-chassis" id="layerChassis">
+                  <div class="card-id-left">
+                    <div class="jersey-badge" id="cardJersey">#7</div>
+                    <div class="card-id-text">
+                      <h3 class="card-player-name" id="cardPlayerName">BIJAN ROBINSON</h3>
+                      <div class="card-player-meta" id="cardPlayerMeta">RB · ATL · AGE 24 · DYNASTY SF</div>
+                    </div>
+                  </div>
+                  <div class="card-eqv-block">
+                    <div class="card-eqv-value" id="cardEqvValue">0</div>
+                    <div class="card-eqv-label" id="cardEqvLabel">INTRINSIC EQV</div>
+                  </div>
+                </div>
+
+                <!-- Layer 2: 4-Pillar Valuation Engine (4 quadrant flying modules) -->
+                <div class="layer-pillars" id="layerPillars">
+                  <div class="pillar-card" id="pillar0">
+                    <div class="pillar-top">
+                      <span class="pillar-tag">PILLAR 01</span>
+                      <span class="pillar-dot" style="--p-accent: var(--green)"></span>
+                    </div>
+                    <div class="pillar-name">DCF Cash Flows</div>
+                    <div class="pillar-val" id="p0Val">9,640</div>
+                    <div class="pillar-sub" id="p0Sub">24.4 PPG · 5y horizon</div>
+                  </div>
+
+                  <div class="pillar-card" id="pillar1">
+                    <div class="pillar-top">
+                      <span class="pillar-tag">PILLAR 02</span>
+                      <span class="pillar-dot" style="--p-accent: var(--blue)"></span>
+                    </div>
+                    <div class="pillar-name">Peer Comps</div>
+                    <div class="pillar-val" id="p1Val">9,310</div>
+                    <div class="pillar-sub" id="p1Sub">Gibbs · Hall · Achane</div>
+                  </div>
+
+                  <div class="pillar-card" id="pillar2">
+                    <div class="pillar-top">
+                      <span class="pillar-tag">PILLAR 03</span>
+                      <span class="pillar-dot" style="--p-accent: var(--orange)"></span>
+                    </div>
+                    <div class="pillar-name">Market Trades</div>
+                    <div class="pillar-val" id="p2Val">9,420</div>
+                    <div class="pillar-sub" id="p2Sub">+2.3% edge vs market</div>
+                  </div>
+
+                  <div class="pillar-card" id="pillar3">
+                    <div class="pillar-top">
+                      <span class="pillar-tag">PILLAR 04</span>
+                      <span class="pillar-dot" style="--p-accent: var(--purple)"></span>
+                    </div>
+                    <div class="pillar-name">Draft Cost</div>
+                    <div class="pillar-val" id="p3Val">9,550</div>
+                    <div class="pillar-sub" id="p3Sub">R1.08 · elite pedigree</div>
+                  </div>
+                </div>
+
+                <!-- Lower Split: Layer 3 (Film & Gut) + Layer 4 (Live Intel & Bridge) -->
+                <div class="card-lower-split">
+                  <!-- Layer 3: Weekly W1-W13 Film Strip & Live Gut Scrubber -->
+                  <div class="layer-film" id="layerFilm">
+                    <div class="module-head">
+                      <span class="module-label">W1–W13 FILM STRIP</span>
+                      <span class="module-stat" id="filmAvgStat">24.4 PPG · σ 10.5</span>
+                    </div>
+                    <div class="film-bars" id="filmBars" aria-hidden="true">
+                      <!-- 13 weekly bars populated by motion.js -->
+                    </div>
+                    <div class="gut-scrub-box">
+                      <div class="gut-scrub-head">
+                        <span class="gut-scrub-name" id="gutScrubName">GUT LEVER · TD SKEPTICISM</span>
+                        <span class="gut-scrub-delta" id="gutScrubDelta">+140 EQV</span>
+                      </div>
+                      <div class="gut-track">
+                        <span class="gut-center-tick" aria-hidden="true"></span>
+                        <span class="gut-fill" id="gutFill"></span>
+                        <span class="gut-thumb" id="gutThumb"></span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Layer 4: Live Intel & Dr. Dolphin Valuation Bridge -->
+                  <div class="layer-intel" id="layerIntel">
+                    <div class="module-head">
+                      <span class="module-label">DR. DOLPHIN · INTEL</span>
+                      <span class="intel-status-pill" id="intelStatusPill">ACTIVE</span>
+                    </div>
+                    <div class="intel-ring-row">
+                      <svg class="status-ring-svg" viewBox="0 0 56 56" width="52" height="52" aria-hidden="true">
+                        <circle class="ring-bg" cx="28" cy="28" r="22"></circle>
+                        <circle class="ring-arc" id="intelRingArc" cx="28" cy="28" r="22"></circle>
+                      </svg>
+                      <div class="intel-weeks" id="intelWeeks">
+                        <span class="wk-chip is-go">W14 100%</span>
+                        <span class="wk-chip is-go">W15 100%</span>
+                        <span class="wk-chip is-go">W16 100%</span>
+                        <span class="wk-chip is-go">W17 100%</span>
+                      </div>
+                    </div>
+                    <div class="bridge-pill" id="bridgePill">
+                      <span class="bridge-k">CPA BRIDGE</span>
+                      <span class="bridge-eq" id="bridgeEq">9,340 + 140 Gut = 9,480</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Layer 5: Slapped Verdict Sticker -->
+                <div class="layer-verdict" id="layerVerdict" aria-live="polite">
+                  <span class="verdict-stamp" id="verdictStamp">CORE HOLD</span>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <!-- Right: Synchronized Chapter Narrative -->
+          <div class="assembly-narrative" id="assemblyNarrative">
+            <div class="narrative-kicker" id="narrKicker">CHAPTER 01 · CHASSIS</div>
+            <h3 class="narrative-title" id="narrTitle">Start with the frame, never the hype.</h3>
+            <p class="narrative-body" id="narrBody">
+              Every player card locks to your exact Sleeper scoring rules, league horizon, and roster format before a single projection runs.
+            </p>
+            <p class="narrative-note hand-note" id="narrNote">position color never lies.</p>
+            <div class="narrative-hint">
+              <span class="hint-dot" aria-hidden="true"></span>
+              <span>Try toggling Puka Nacua (Redraft IR) above to watch the CPA bridge zero out ROS value live.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT III: THE RAZZLE SUNDAY COMIC STRIP
+    ========================================================== -->
+    <section class="act-strip" id="strip">
+      <div class="container">
+        <header class="section-head">
+          <span class="section-kicker">02 / THE SUNDAY FUNNIES</span>
+          <h2 class="section-title">YOUR LEAGUE PANICS. YOU SIP ESPRESSO.</h2>
+          <p class="section-sub">
+            Most fantasy tools scream with red arrows and hot-take tickers. Razzle pours a cup and reconciles the bridge.
+          </p>
+        </header>
+
+        <div class="comic-strip-grid">
+          <article class="comic-panel" data-reveal="0">
+            <div class="comic-bar">
+              <span class="comic-num">PANEL 01</span>
+              <span class="comic-time">TUESDAY · 11:42 PM</span>
+            </div>
+            <div class="comic-speech">
+              "League chat has 94 unread messages. Must be a questionable hamstring."
+            </div>
+            <div class="comic-art" data-art="comicPanel1" role="img" aria-label="Razzle lounging unbothered in an armchair sipping espresso while league chat panics">
+              <svg viewBox="0 0 400 280" class="art-placeholder"></svg>
+            </div>
+            <div class="comic-foot">
+              <span class="comic-beat">Noise spikes. Your pulse doesn't.</span>
+              <span class="hand-note comic-aside">sip first.</span>
+            </div>
+          </article>
+
+          <article class="comic-panel" data-reveal="1">
+            <div class="comic-bar">
+              <span class="comic-num">PANEL 02</span>
+              <span class="comic-time">WEDNESDAY · 8:05 AM</span>
+            </div>
+            <div class="comic-speech">
+              "Four pillars checked. Market panicked by 19%. Cute."
+            </div>
+            <div class="comic-art" data-art="comicPanel2" role="img" aria-label="Razzle gently aligning four modular valuation tiles on a drafting desk">
+              <svg viewBox="0 0 400 280" class="art-placeholder"></svg>
+            </div>
+            <div class="comic-foot">
+              <span class="comic-beat">Mispricing spotted before waivers clear.</span>
+              <span class="hand-note comic-aside">zero guesswork.</span>
+            </div>
+          </article>
+
+          <article class="comic-panel" data-reveal="2">
+            <div class="comic-bar">
+              <span class="comic-num">PANEL 03</span>
+              <span class="comic-time">SUNDAY · 1:00 PM</span>
+            </div>
+            <div class="comic-speech">
+              "Sent the offer. Slept through kickoff. Ball up top."
+            </div>
+            <div class="comic-art" data-art="comicPanel3" role="img" aria-label="Razzle in sunglasses casually sliding an accepted trade slip beside a trophy mug">
+              <svg viewBox="0 0 400 280" class="art-placeholder"></svg>
+            </div>
+            <div class="comic-foot">
+              <span class="comic-beat">Start him. Let the scoreboard talk.</span>
+              <span class="hand-note comic-aside">razzle called it.</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT IV: INTERACTIVE "FEEL THE WHOLE APP" SPATIAL BENTO
+    ========================================================== -->
+    <section class="act-bento" id="soundboard">
+      <div class="container">
+        <header class="section-head">
+          <span class="section-kicker">03 / HANDS ON THE INSTRUMENT</span>
+          <h2 class="section-title">PLAY YOUR OWN CONVICTION.</h2>
+          <p class="section-sub">
+            Consensus rankings are average by definition. Drag three live levers and watch the board re-price and re-order in front of you.
+          </p>
+        </header>
+
+        <div class="bento-grid">
+          <!-- Left Bento: Interactive Gut Soundboard + FLIP Mini Board -->
+          <div class="bento-card bento-soundboard">
+            <div class="bento-head">
+              <div>
+                <span class="bento-kicker">GUT SOUNDBOARD · LIVE RE-PRICE</span>
+                <h3 class="bento-title">Eight levers in the lab. Try three right here.</h3>
+              </div>
+              <div class="preset-row" role="group" aria-label="Soundboard presets">
+                <button type="button" class="preset-chip is-active" data-preset="consensus">Consensus</button>
+                <button type="button" class="preset-chip" data-preset="zerorb">Zero-RB Nerd</button>
+                <button type="button" class="preset-chip" data-preset="konami">Konami Chaos</button>
+              </div>
+            </div>
+
+            <div class="sliders-stack">
+              <div class="slider-row">
+                <div class="slider-labels">
+                  <label for="sliderTd" class="slider-name">TD Skepticism</label>
+                  <span class="slider-readout" id="readoutTd">0 · Balanced</span>
+                </div>
+                <input type="range" id="sliderTd" class="rz-range" min="-100" max="100" step="5" value="0">
+                <div class="slider-poles">
+                  <span>Fade TD Spikes</span>
+                  <span>Ride Hot TDs</span>
+                </div>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-labels">
+                  <label for="sliderRb" class="slider-name">RB Shelf-Life</label>
+                  <span class="slider-readout" id="readoutRb">0 · Balanced</span>
+                </div>
+                <input type="range" id="sliderRb" class="rz-range" min="-100" max="100" step="5" value="0">
+                <div class="slider-poles">
+                  <span>Age 24 Cliff</span>
+                  <span>Age 28 Marathon</span>
+                </div>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-labels">
+                  <label for="sliderQb" class="slider-name">Konami QB</label>
+                  <span class="slider-readout" id="readoutQb">0 · Balanced</span>
+                </div>
+                <input type="range" id="sliderQb" class="rz-range" min="-100" max="100" step="5" value="0">
+                <div class="slider-poles">
+                  <span>Pocket Purist</span>
+                  <span>Konami Maxi</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live FLIP-animated 5-player Mini Board -->
+            <div class="mini-board-wrap">
+              <div class="mini-board-cols" aria-hidden="true">
+                <span>RK</span>
+                <span>PLAYER</span>
+                <span>THESIS EQV</span>
+                <span>DELTA</span>
+              </div>
+              <div class="mini-board" id="miniBoard" aria-live="polite">
+                <!-- Populated & FLIP-sorted by motion.js -->
+              </div>
+            </div>
+
+            <div class="soundboard-foot">
+              <span class="hand-note" id="soundboardNote">drag any slider — the whole board shifts with your thesis.</span>
+              <a href="/lab" class="inline-link">Open full 8-lever Lab →</a>
+            </div>
+          </div>
+
+          <!-- Right Bento: Live Tear Sheet 3-Mode Density Switcher -->
+          <div class="bento-card bento-modes">
+            <div class="bento-head bento-head-stack">
+              <span class="bento-kicker">THREE VIEWS · ONE PLAYER</span>
+              <h3 class="bento-title">Switch density on the fly.</h3>
+              <div class="mode-tabs" role="tablist" aria-label="Player tear sheet view modes">
+                <button type="button" class="mode-tab is-active" data-mode="sheet" role="tab" aria-selected="true">Tear Sheet</button>
+                <button type="button" class="mode-tab" data-mode="terminal" role="tab" aria-selected="false">Terminal</button>
+                <button type="button" class="mode-tab" data-mode="film" role="tab" aria-selected="false">Film Room</button>
+              </div>
+            </div>
+
+            <div class="mode-preview-stage" id="modeStage" data-mode="sheet">
+              <!-- Mode 1: Tear Sheet -->
+              <div class="mode-pane is-active" data-pane="sheet">
+                <div class="mp-header">
+                  <div>
+                    <span class="mp-pos pos-rb">RB · ATL</span>
+                    <strong class="mp-name">Bijan Robinson</strong>
+                  </div>
+                  <div class="mp-score">9,480<span>EQV</span></div>
+                </div>
+                <div class="mp-pillars-mini">
+                  <div class="mp-bar-row"><span>DCF</span><i style="--w:96%; --c:var(--green)"></i><b>9,640</b></div>
+                  <div class="mp-bar-row"><span>Comps</span><i style="--w:93%; --c:var(--blue)"></i><b>9,310</b></div>
+                  <div class="mp-bar-row"><span>Trades</span><i style="--w:94%; --c:var(--orange)"></i><b>9,420</b></div>
+                  <div class="mp-bar-row"><span>Cost</span><i style="--w:95%; --c:var(--purple)"></i><b>9,550</b></div>
+                </div>
+                <div class="mp-callout">
+                  <strong>Dr. Dolphin:</strong> Clean practice log · 100% W14–W17 play probability.
+                </div>
+              </div>
+
+              <!-- Mode 2: Terminal -->
+              <div class="mode-pane" data-pane="terminal">
+                <div class="term-head">
+                  <span>BIJAN.ATL // RB1</span>
+                  <span class="term-edge">+2.3% EDGE</span>
+                </div>
+                <table class="term-table">
+                  <tbody>
+                    <tr><td>PROJ PPG</td><td>24.41</td><td>WKLY SD</td><td>10.53</td></tr>
+                    <tr><td>ROS PTS</td><td>298.2</td><td>TITLE Δ</td><td>+18.1pp</td></tr>
+                    <tr><td>DCF MID</td><td>9,640</td><td>MKT MID</td><td>9,420</td></tr>
+                    <tr><td>TGT%</td><td>17.4%</td><td>SNAP%</td><td>81.2%</td></tr>
+                    <tr><td>W14 PROB</td><td>100%</td><td>STATUS</td><td>ACTIVE</td></tr>
+                  </tbody>
+                </table>
+                <div class="term-foot">SRC: NFLVERSE + SLEEPER + 4-PILLAR CBV</div>
+              </div>
+
+              <!-- Mode 3: Film Room -->
+              <div class="mode-pane" data-pane="film">
+                <div class="film-pane-top">
+                  <span class="mp-pos pos-rb">HAWKEYE TAPE LOG</span>
+                  <span class="hand-note film-pane-scribble">touch share sits on the starter line.</span>
+                </div>
+                <div class="film-spark">
+                  <span style="--h:68%"></span><span style="--h:82%"></span><span style="--h:59%"></span>
+                  <span style="--h:94%"></span><span style="--h:76%"></span><span style="--h:88%"></span>
+                  <span style="--h:91%"></span><span style="--h:72%"></span><span style="--h:98%"></span>
+                </div>
+                <ul class="film-bullets">
+                  <li><strong>21.8 touches/gm</strong> with 3rd-down route tree intact.</li>
+                  <li><strong>41%</strong> of red-zone looks inside the 10-yard line.</li>
+                  <li><strong>Start him.</strong> Everything else is noise.</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="bento-links-foot">
+              <a href="/player?name=Bijan+Robinson" class="inline-link">Open Bijan's live Tear Sheet →</a>
+              <a href="/screener/" class="inline-link">Launch Screener →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT V: DEEP ESPRESSO WAR ROOM (#ede0cf -> #1a110a scroll morph)
+    ========================================================== -->
+    <section class="act-warroom" id="war-room">
+      <div class="container">
+        <header class="section-head section-head-war">
+          <span class="section-kicker kicker-war">04 / THE ESPRESSO WAR ROOM</span>
+          <h2 class="section-title title-war">SIX SPECIALISTS ON THE FLOOR.</h2>
+          <p class="section-sub sub-war">
+            Playful chrome steps aside. Your Sleeper roster, scoring rules, and league rivals are already on the board — Razzle delivers the verdict.
+          </p>
+        </header>
+
+        <div class="warroom-layout">
+          <div class="warroom-hero-card">
+            <div class="warroom-art" data-art="warRoomTiger" role="img" aria-label="Razzle standing calm beside a glowing chalk playboard in the Deep Espresso War Room">
+              <svg viewBox="0 0 420 300" class="art-placeholder"></svg>
+            </div>
+            <div class="warroom-briefing">
+              <div class="briefing-meta">
+                <span class="briefing-tag">LIVE DESK BRIEFING</span>
+                <span class="briefing-league">DYNASTY SF · 12-TEAM · W14</span>
+              </div>
+              <p class="briefing-q">"Move a late 1st + Pittman for Jahmyr Gibbs?"</p>
+              <p class="briefing-a">
+                <strong>Razzle:</strong> Take Gibbs. Your WR room already holds a +9.4 PPG surplus; you're 14% short on RB title equity. Send it before Thursday kickoff.
+              </p>
+              <span class="hand-note war-scribble">your league is already in context. just ask.</span>
+            </div>
+          </div>
+
+          <div class="staff-grid">
+            <article class="staff-card" style="--staff-accent: #d97757">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">CHIEF OF STAFF</span>
+              </div>
+              <h3 class="staff-name">Razzle</h3>
+              <p class="staff-desc">Synthesizes the room and signs the final call. Confident, direct, zero hedging.</p>
+            </article>
+
+            <article class="staff-card" style="--staff-accent: #ffc857">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">QUANT · VALUATION</span>
+              </div>
+              <h3 class="staff-name">Octo</h3>
+              <p class="staff-desc">Reconciles the four-pillar Football Field spread and spots 15%+ market discounts.</p>
+            </article>
+
+            <article class="staff-card" style="--staff-accent: #2ec4b6">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">SCOUT · USAGE</span>
+              </div>
+              <h3 class="staff-name">Hawkeye</h3>
+              <p class="staff-desc">Tracks route participation, first-read target share, and red-zone touch concentration.</p>
+            </article>
+
+            <article class="staff-card" style="--staff-accent: #5b7fff">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">MEDICAL · RISK</span>
+              </div>
+              <h3 class="staff-name">Dr. Dolphin</h3>
+              <p class="staff-desc">Converts practice logs and IR windows into week-by-week play probability bridges.</p>
+            </article>
+
+            <article class="staff-card" style="--staff-accent: #8b5cf6">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">DIPLOMAT · MARKET</span>
+              </div>
+              <h3 class="staff-name">Bones</h3>
+              <p class="staff-desc">Reads league-mate roster pressure and structures trade offers people actually click accept on.</p>
+            </article>
+
+            <article class="staff-card" style="--staff-accent: #e63946">
+              <div class="staff-top">
+                <span class="staff-dot" aria-hidden="true"></span>
+                <span class="staff-role">HISTORIAN · LEDGER</span>
+              </div>
+              <h3 class="staff-name">Atlas</h3>
+              <p class="staff-desc">Guards multi-year contention curves, rookie draft capital, and career-arc comps.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT VI: THE CHILL CLOSER
+    ========================================================== -->
+    <section class="act-closer" id="closer">
+      <div class="container closer-inner">
+        <span class="section-kicker">FOREVER FREE SCREENER · BUILT FOR THE OBSESSED</span>
+        <h2 class="closer-title">THE SCREENER IS FOREVER FREE.</h2>
+        <p class="closer-sub">
+          The intelligence is what wins the trophy. Connect your Sleeper league in ten seconds, stress-test every name on your roster, and keep the film room open all season.
+        </p>
+
+        <div class="closer-cta-stage">
+          <div class="closer-buttons">
+            <div class="closer-nap-anchor">
+              <!-- Napping Razzle resting flush atop the primary terracotta CTA pill -->
+              <div class="footer-nap-art" data-art="footerNapTiger">
+                <svg viewBox="0 0 300 115" class="art-placeholder"></svg>
+              </div>
+              <a href="/" class="btn-tactile btn-primary btn-lg">
+                Open Live App <span aria-hidden="true">→</span>
+              </a>
+            </div>
+            <a href="/player" class="btn-quiet btn-lg">
+              Inspect Live Player Sheet <span aria-hidden="true">→</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="footer-mark" data-art="brandMark" aria-hidden="true"></span>
+        <span class="footer-brand">RAZZLE</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span class="footer-domain">razzle.lol</span>
+      </div>
+      <div class="footer-center hand-note">
+        razzle.lol — let's razzle dazzle em baby
+      </div>
+      <div class="footer-links">
+        <a href="/screener/">Screener</a>
+        <a href="/player">Player Sheet</a>
+        <a href="/lab">Lab</a>
+        <a href="/trade">Trade Desk</a>
+        <a href="/showcase/art-gallery.html">Art Gallery</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/showcase/mascot.js" defer></script>
+  <script src="/showcase/motion.js" defer></script>
+</body>
+</html>
