@@ -944,7 +944,7 @@ def shell_nav(user, active=None, thesis=None):
             '<div class="nav-utils">'
             + model_btn
             + theme_btn
-            + item("/", "Sign in", "signin")
+            + item("/login", "Sign in", "signin")
             + "</div></nav>"
         )
 
@@ -2250,7 +2250,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(FAVICON_SVG)
             return
-        if path in ("/preview", "/preview/"):
+        if path in ("/", "/preview", "/preview/"):
             self.serve_static("/showcase/index.html")
             return
         if path == "/showcase" or path.startswith("/showcase/"):
@@ -2268,7 +2268,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/screener"):
             self.serve_static(path)
             return
-        if path == "/":
+        if path in ("/login", "/signin"):
             if user:
                 self.redirect("/home")
             else:
@@ -2276,7 +2276,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/home":
             if not user:
-                self.redirect("/")
+                self.redirect("/login")
                 return
             self.send_html(200, self.home_html(user))
             return
@@ -2419,7 +2419,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/war-room":
             if not user:
-                self.redirect("/")
+                self.redirect("/login")
                 return
             self.send_html(200, self.war_html(user))
             return
@@ -2459,7 +2459,7 @@ class Handler(BaseHTTPRequestHandler):
             self.post_intel_action(path, form)
             return
         if not user:
-            self.redirect("/")
+            self.redirect("/login")
             return
         if path == "/sleeper/lookup":
             self.post_lookup(user, form)
@@ -2568,7 +2568,7 @@ class Handler(BaseHTTPRequestHandler):
         """One-click live session + Sleeper league connect for instant walkthroughs."""
         username = clean_username(form.get("username"))
         if not username:
-            self.redirect("/")
+            self.redirect("/login")
             return
         email = f"{username.lower()}@razzle.local"
         with DB() as conn:
