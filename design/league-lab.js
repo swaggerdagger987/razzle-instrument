@@ -304,8 +304,277 @@
     renderPanel("B");
   }
 
+  function encodeShareToken() {
+    const compactMoves = model.moves.map(function (m) {
+      if (m.kind === "pick") {
+        return ["p", m.label || "", m.fromRid, m.toRid, m.season || "2027", m.round || 1];
+      }
+      return ["g", m.gsisId || "", m.fromRid, m.toRid, m.name || "", m.sleeperId || ""];
+    });
+    const raw = JSON.stringify({ a: model.selA, b: model.selB, m: compactMoves });
+    const bytes = new TextEncoder().encode(raw);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function decodeShareToken(tok) {
+    if (!tok) return null;
+    try {
+      let b64 = tok.replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      if (!parsed || typeof parsed !== "object") return null;
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function lookupAssetMeta(key) {
+    for (let i = 0; i < init.teams.length; i++) {
+      const assets = init.teams[i].assets || [];
+      for (let j = 0; j < assets.length; j++) {
+        if (assets[j].gsisId === key || assets[j].sleeperId === key) {
+          return assets[j];
+        }
+      }
+    }
+    return null;
+  }
+
+  function hydrateInitialScenario() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const shareTok = urlParams.get("s") || init.shareParam || "";
+    const stageStr = urlParams.get("stage") || init.stageParam || "";
+
+    if (shareTok) {
+      const dec = decodeShareToken(shareTok);
+      if (dec) {
+        if (dec.a) model.selA = Number(dec.a);
+        if (dec.b) model.selB = Number(dec.b);
+        if (Array.isArray(dec.m) && dec.m.length) {
+          model.moves = dec.m.map(function (row) {
+            if (row[0] === "p") {
+              return { kind: "pick", label: row[1], fromRid: Number(row[2]), toRid: Number(row[3]), season: String(row[4] || "2027"), round: Number(row[5] || 1) };
+            }
+            const meta = lookupAssetMeta(row[1]) || {};
+            return { kind: "player", gsisId: row[1], fromRid: Number(row[2]), toRid: Number(row[3]), name: row[4] || meta.name || row[1], sleeperId: row[5] || meta.sleeperId || "" };
+          });
+          return true;
+        }
+      }
+    }
+
+    if (stageStr) {
+      const parts = stageStr.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+      const stagedMoves = [];
+      parts.forEach(function (part) {
+        const bits = part.split(":");
+        if (bits[0] === "PICK" && bits.length >= 6) {
+          // PICK:2027:1:Mid:fromRid:toRid
+          stagedMoves.push({
+            kind: "pick",
+            label: bits[1] + " Rd " + bits[2] + " (" + bits[3] + ")",
+            season: bits[1],
+            round: Number(bits[2] || 1),
+            fromRid: Number(bits[4]),
+            toRid: Number(bits[5]),
+          });
+        } else if (bits.length >= 3) {
+          const gid = bits[0];
+          const fromRid = Number(bits[1]);
+          const toRid = Number(bits[2]);
+          const meta = lookupAssetMeta(gid) || {};
+          stagedMoves.push({
+            kind: "player",
+            gsisId: gid,
+            sleeperId: meta.sleeperId || "",
+            name: meta.name || gid,
+            fromRid: fromRid,
+            toRid: toRid,
+          });
+        }
+      });
+      if (stagedMoves.length) {
+        model.moves = stagedMoves;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function flashBtn(btn, msg) {
+    if (!btn) return;
+    const orig = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = orig;
+    btn.textContent = msg;
+    btn.classList.add("is-copied");
+    setTimeout(function () {
+      btn.textContent = orig;
+      btn.classList.remove("is-copied");
+    }, 1800);
+  }
+
+  function copyText(text, btn, okLabel) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        flashBtn(btn, okLabel);
+      }).catch(function () {
+        flashBtn(btn, okLabel);
+      });
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      ta.remove();
+      flashBtn(btn, okLabel);
+    }
+  }
+
+  function buildRedditMarkdown() {
+    const shareUrl = new URL(window.location.href);
+    shareUrl.searchParams.set("a", String(model.selA));
+    shareUrl.searchParams.set("b", String(model.selB));
+    shareUrl.searchParams.delete("stage");
+    if (model.moves.length) shareUrl.searchParams.set("s", encodeShareToken());
+    else shareUrl.searchParams.delete("s");
+
+    const lines = [];
+    lines.push("### " + (init.leagueName || "Razzle League Lab") + " (" + (init.formatBadge || "") + ")");
+    if (model.moves.length) {
+      lines.push("**Moves:** " + model.moves.map(function (m) {
+        return (m.label || m.name || m.gsisId) + " (" + ownerName(m.fromRid) + " → " + ownerName(m.toRid) + ")";
+      }).join(" | "));
+    }
+    lines.push("");
+    lines.push("| Team | Title % (Δ) | Playoff % (Δ) | Lineup PPG (Δ) | Roster Value (Δ) |");
+    lines.push("|:---|---:|---:|---:|---:|");
+    const focusTeams = model.teams.filter(function (t) {
+      return t.touched || Number(t.roster_id) === Number(model.selA) || Number(t.roster_id) === Number(model.selB);
+    });
+    focusTeams.forEach(function (t) {
+      const dT = Number(t.deltaTitle || 0);
+      const dP = Number(t.deltaPlayoff || 0);
+      const dM = Number(t.deltaMu || 0);
+      const dI = Number(t.deltaIntrinsic || 0);
+      lines.push(
+        "| **" + t.label + "** | " +
+        Number(t.afterTitle).toFixed(1) + "% (" + (dT >= 0 ? "+" : "") + dT.toFixed(1) + "pp) | " +
+        Number(t.afterPlayoff).toFixed(1) + "% (" + (dP >= 0 ? "+" : "") + dP.toFixed(1) + "pp) | " +
+        Number(t.afterMu).toFixed(1) + " (" + (dM >= 0 ? "+" : "") + dM.toFixed(1) + ") | " +
+        fmtI(t.afterIntrinsic) + " (" + (dI >= 0 ? "+" : "") + fmtI(dI) + ") |"
+      );
+    });
+    if (model.verdict && model.verdict.length) {
+      lines.push("");
+      lines.push("> **" + model.verdict[0].staff + ":** " + model.verdict[0].body);
+    }
+    lines.push("");
+    lines.push("*Simulated live on [razzle.lol](" + shareUrl.toString() + ")*");
+    return lines.join("\n");
+  }
+
+  function exportScenarioPng(btn) {
+    const scale = 2;
+    const W = 820;
+    const focusTeams = model.teams.filter(function (t) {
+      return t.touched || Number(t.roster_id) === Number(model.selA) || Number(t.roster_id) === Number(model.selB);
+    }).slice(0, 4);
+    const H = 220 + focusTeams.length * 46 + (model.moves.length ? 42 : 0);
+    const canvas = document.createElement("canvas");
+    canvas.width = W * scale;
+    canvas.height = H * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+
+    // Anthropic Sand backdrop + Warm Card frame
+    ctx.fillStyle = "#ede0cf";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#f7efe5";
+    ctx.strokeStyle = "#2d1f14";
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(20, 20, W - 40, H - 40);
+    ctx.strokeRect(20, 20, W - 40, H - 40);
+    ctx.fillStyle = "#d97757";
+    ctx.fillRect(21, 21, W - 42, 7);
+
+    ctx.fillStyle = "#8a7565";
+    ctx.font = "700 11px 'Space Mono', monospace";
+    ctx.fillText((init.leagueName || "RAZZLE LEAGUE LAB").toUpperCase() + " · " + (init.formatBadge || ""), 42, 54);
+    ctx.fillStyle = "#2d1f14";
+    ctx.font = "700 22px 'Plus Jakarta Sans', sans-serif";
+    ctx.fillText("League Lab Trade & Playoff Impact", 42, 82);
+
+    let y = 110;
+    if (model.moves.length) {
+      ctx.fillStyle = "#5c4a3d";
+      ctx.font = "600 13px 'Space Mono', monospace";
+      const mvTxt = model.moves.map(function (m) {
+        return (m.label || m.name || m.gsisId) + " (" + ownerName(m.fromRid) + " → " + ownerName(m.toRid) + ")";
+      }).join("  ·  ");
+      ctx.fillText(mvTxt.slice(0, 88), 42, y);
+      y += 32;
+    }
+
+    ctx.fillStyle = "#8a7565";
+    ctx.font = "700 11px 'Space Mono', monospace";
+    ctx.fillText("TEAM", 42, y);
+    ctx.fillText("TITLE %", 310, y);
+    ctx.fillText("PLAYOFF %", 455, y);
+    ctx.fillText("LINEUP PPG", 590, y);
+    ctx.fillText("ROSTER EQ", 700, y);
+    y += 10;
+    ctx.strokeStyle = "rgba(45,31,20,0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(42, y); ctx.lineTo(W - 42, y); ctx.stroke();
+    y += 28;
+
+    focusTeams.forEach(function (t) {
+      ctx.fillStyle = "#2d1f14";
+      ctx.font = "700 14px 'Plus Jakarta Sans', sans-serif";
+      ctx.fillText(String(t.label).slice(0, 24), 42, y);
+      ctx.font = "700 13px 'Space Mono', monospace";
+      const dT = Number(t.deltaTitle || 0);
+      const dP = Number(t.deltaPlayoff || 0);
+      const dM = Number(t.deltaMu || 0);
+      ctx.fillStyle = dT > 0.05 ? "#1f8a7f" : (dT < -0.05 ? "#c8323e" : "#2d1f14");
+      ctx.fillText(Number(t.afterTitle).toFixed(1) + "% (" + (dT >= 0 ? "+" : "") + dT.toFixed(1) + ")", 310, y);
+      ctx.fillStyle = "#2d1f14";
+      ctx.fillText(Number(t.afterPlayoff).toFixed(1) + "% (" + (dP >= 0 ? "+" : "") + dP.toFixed(1) + ")", 455, y);
+      ctx.fillText(Number(t.afterMu).toFixed(1) + " (" + (dM >= 0 ? "+" : "") + dM.toFixed(1) + ")", 590, y);
+      ctx.fillText(fmtI(t.afterIntrinsic), 700, y);
+      y += 44;
+    });
+
+    ctx.fillStyle = "#8a7565";
+    ctx.font = "italic 600 16px 'Caveat', cursive";
+    ctx.textAlign = "right";
+    ctx.fillText("razzle.lol — let's razzle dazzle em baby", W - 40, H - 34);
+
+    const a = document.createElement("a");
+    a.download = "razzle-league-lab-scenario.png";
+    a.href = canvas.toDataURL("image/png");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    flashBtn(btn, "PNG Saved ✓");
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
-    renderAll();
+    const hadStaged = hydrateInitialScenario();
+    if (hadStaged) {
+      runSimulation();
+    } else {
+      renderAll();
+    }
 
     const rootEl = document.getElementById("rz-league-lab-root");
     if (!rootEl) return;
@@ -340,6 +609,28 @@
           model.moves.pop();
           runSimulation();
         }
+        return;
+      }
+
+      if (ev.target.id === "ll-copy-link") {
+        const shareUrl = new URL(window.location.href);
+        shareUrl.searchParams.set("a", String(model.selA));
+        shareUrl.searchParams.set("b", String(model.selB));
+        shareUrl.searchParams.delete("stage");
+        if (model.moves.length) shareUrl.searchParams.set("s", encodeShareToken());
+        else shareUrl.searchParams.delete("s");
+        try { window.history.replaceState({}, "", shareUrl.toString()); } catch (_) {}
+        copyText(shareUrl.toString(), ev.target, "Link Copied ✓");
+        return;
+      }
+
+      if (ev.target.id === "ll-copy-md") {
+        copyText(buildRedditMarkdown(), ev.target, "Reddit Table Copied ✓");
+        return;
+      }
+
+      if (ev.target.id === "ll-save-png") {
+        exportScenarioPng(ev.target);
         return;
       }
 

@@ -125,17 +125,20 @@ body.page-player main {
 }
 
 .hero-top-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 16px 24px;
 }
 
 .hero-identity {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 16px;
+  min-width: 0;
+}
+
+.hero-identity > div {
   min-width: 0;
 }
 
@@ -216,7 +219,9 @@ body.page-player main {
 
 .ticker-quote {
   text-align: right;
-  min-width: 220px;
+  align-self: start;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .ticker-price {
@@ -989,6 +994,105 @@ body.page-player main {
 [data-sheet-view="film"] .tear-grid { order: 7; }
 
 /* ==========================================================================
+   Relative Dominance (Weekly VORP) Badge, Summary Strip & Week Proof Table
+   ========================================================================== */
+
+.vorp-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--hairline-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+
+.vorp-badge.is-elite {
+  background: var(--green-light);
+  border-color: var(--green);
+  color: var(--semantic-green);
+}
+
+.vorp-badge.is-pos {
+  background: rgba(46, 196, 182, 0.12);
+  border-color: rgba(46, 196, 182, 0.42);
+  color: var(--semantic-green);
+}
+
+.vorp-badge.is-neg {
+  background: var(--red-light);
+  border-color: rgba(230, 57, 70, 0.42);
+  color: var(--semantic-red);
+}
+
+.vorp-badge.is-flat {
+  background: var(--bg-warm);
+  border-color: var(--hairline-strong);
+  color: var(--ink-medium);
+}
+
+.vorp-stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 720px) {
+  .vorp-stat-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.vorp-stat-box {
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vorp-stat-box .label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-light);
+}
+
+.vorp-stat-box .value {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.vorp-week-table td.vorp-pos,
+.vorp-pos {
+  color: var(--semantic-green);
+  font-weight: 700;
+}
+
+.vorp-week-table td.vorp-neg,
+.vorp-neg {
+  color: var(--red);
+  font-weight: 700;
+}
+
+/* ==========================================================================
    Mobile Responsiveness (390px iPhone Zero-Overflow Guarantee)
    ========================================================================== */
 
@@ -997,11 +1101,6 @@ body.page-player main {
   [data-sheet-view="terminal"] .tear-grid,
   .film-visual-pair {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .ticker-quote {
-    text-align: left;
-    min-width: 0;
-    width: 100%;
   }
   .bridge-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1012,6 +1111,17 @@ body.page-player main {
   .x-settings-form { grid-template-columns: 1fr; }
   .hero-scouting .ticker-keys {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 740px) {
+  .hero-top-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .ticker-quote {
+    text-align: left;
+    width: 100%;
   }
 }
 

@@ -19,8 +19,12 @@ class LeagueScoring:
     league_average_match: bool = False
     playoff_seed_type: int = 0
     last_scored_leg: int = 0
+    best_ball: bool = False
     rec: float = 1.0
     bonus_rec_te: float = 0.0
+    bonus_fd_pass: float = 0.0
+    bonus_fd_rush: float = 0.0
+    bonus_fd_rec: float = 0.0
     pass_yd: float = 0.04
     pass_td: float = 4.0
     pass_int: float = -2.0
@@ -67,8 +71,10 @@ class LeagueScoring:
             else ("Half PPR" if abs(self.rec - 0.5) < 1e-6 else ("Std" if self.rec == 0 else f"{self.rec:g}PPR"))
         )
         tep = f" · +{self.bonus_rec_te:g} TEP" if self.bonus_rec_te > 0 else ""
+        fd = " · PPFD" if (self.bonus_fd_pass > 0 or self.bonus_fd_rush > 0 or self.bonus_fd_rec > 0) else ""
+        bb = " · Best Ball" if self.best_ball else ""
         med = " · Median" if self.league_average_match else ""
-        return f"{self.num_teams}T {kind} · {qb} · {ppr}{tep}{med}"
+        return f"{self.num_teams}T {kind} · {qb} · {ppr}{tep}{fd}{bb}{med}"
 
     def score_stat_row(self, row: dict[str, Any]) -> float:
         """Compute exact fantasy points for a player stat row under compiled rules."""
@@ -86,6 +92,15 @@ class LeagueScoring:
         pts += float(row.get("rey") or 0) * self.rec_yd
         pts += float(row.get("retd") or 0) * self.rec_td
         pts += float(row.get("fum_lost") or 0) * self.fum_lost
+        if self.bonus_fd_pass:
+            pfd = float(row["pfd"]) if row.get("pfd") is not None else (float(row.get("py") or 0) / 22.0)
+            pts += pfd * self.bonus_fd_pass
+        if self.bonus_fd_rush:
+            rfd = float(row["rfd"]) if row.get("rfd") is not None else (float(row.get("ry") or 0) / 20.0)
+            pts += rfd * self.bonus_fd_rush
+        if self.bonus_fd_rec:
+            refd = float(row["refd"]) if row.get("refd") is not None else (float(row.get("rey") or 0) / 20.0)
+            pts += refd * self.bonus_fd_rec
         return pts
 
     def scoring_multiplier_vs_ppr(self, pos: str) -> float:
@@ -94,17 +109,46 @@ class LeagueScoring:
         if p == "QB":
             td_adj = 1.0 + (self.pass_td - 4.0) * 0.055
             int_adj = 1.0 + (self.pass_int - (-2.0)) * 0.015
-            return max(0.7, min(1.35, td_adj * int_adj))
+            fd_adj = 1.0 + self.bonus_fd_pass * 0.25 + self.bonus_fd_rush * 0.06
+            return max(0.7, min(1.50, td_adj * int_adj * fd_adj))
         if p == "TE":
             rec_adj = 1.0 + (self.rec + self.bonus_rec_te - 1.0) * 0.28
-            return max(0.65, min(1.55, rec_adj))
+            fd_adj = 1.0 + self.bonus_fd_rec * 0.24
+            return max(0.65, min(1.65, rec_adj * fd_adj))
         if p == "WR":
             rec_adj = 1.0 + (self.rec - 1.0) * 0.26
-            return max(0.65, min(1.30, rec_adj))
+            fd_adj = 1.0 + self.bonus_fd_rec * 0.24
+            return max(0.65, min(1.45, rec_adj * fd_adj))
         if p == "RB":
             rec_adj = 1.0 + (self.rec - 1.0) * 0.17
-            return max(0.75, min(1.25, rec_adj))
+            fd_adj = 1.0 + self.bonus_fd_rush * 0.22 + self.bonus_fd_rec * 0.08
+            return max(0.75, min(1.45, rec_adj * fd_adj))
         return 1.0
+
+    def positional_starter_cutoffs(self) -> dict[str, int]:
+        """Exact weekly starter-depth rank N_starters per position for empirical replacement R_{pos,w}."""
+        teams = max(8, self.num_teams)
+        flex = self.starting_slots.get("FLEX", 0) + self.starting_slots.get("REC_FLEX", 0)
+        sf = self.starting_slots.get("SUPER_FLEX", 0)
+        qb_s = self.starting_slots.get("QB", 1)
+        rb_s = self.starting_slots.get("RB", 2)
+        wr_s = self.starting_slots.get("WR", 2)
+        te_s = self.starting_slots.get("TE", 1)
+
+        if sf > 0 or qb_s >= 2:
+            qb_n = int(round(teams * (qb_s + 0.75 * sf)))
+        else:
+            # 1QB streamer cutoff (~QB14 in 12T)
+            qb_n = int(round(teams * qb_s)) + 2
+        rb_n = int(round(teams * (rb_s + 0.28 * flex)))
+        wr_n = int(round(teams * (wr_s + 0.35 * flex) * (0.94 if wr_s >= 3 else 1.0)))
+        te_n = int(round(teams * (te_s + 0.14 * flex)))
+        return {
+            "QB": max(8, min(28, qb_n)),
+            "RB": max(16, min(42, rb_n)),
+            "WR": max(20, min(50, wr_n)),
+            "TE": max(8, min(22, te_n)),
+        }
 
     def positional_replacement_ppg(self) -> dict[str, float]:
         """Estimated replacement-level PPG by position for this league's starter depth."""
@@ -135,12 +179,17 @@ class LeagueScoring:
             "leagueAverageMatch": self.league_average_match,
             "playoffSeedType": self.playoff_seed_type,
             "lastScoredLeg": self.last_scored_leg,
+            "bestBall": self.best_ball,
             "rec": self.rec,
             "bonusRecTe": self.bonus_rec_te,
+            "bonusFdPass": self.bonus_fd_pass,
+            "bonusFdRush": self.bonus_fd_rush,
+            "bonusFdRec": self.bonus_fd_rec,
             "passTd": self.pass_td,
             "passInt": self.pass_int,
             "formatBadge": self.format_badge,
             "startingSlots": dict(self.starting_slots),
+            "starterCutoffs": self.positional_starter_cutoffs(),
         }
 
 
@@ -192,8 +241,12 @@ def compile_sleeper_scoring(league: dict[str, Any] | None) -> LeagueScoring:
         league_average_match=bool(int(st.get("league_average_match") or 0)),
         playoff_seed_type=int(st.get("playoff_seed_type") or 0),
         last_scored_leg=int(st.get("last_scored_leg") or 0),
+        best_ball=bool(int(st.get("best_ball") or 0)),
         rec=f("rec", 1.0),
         bonus_rec_te=f("bonus_rec_te", 0.0),
+        bonus_fd_pass=f("pass_fd", f("bonus_fd_qb", f("bonus_fd_pass", 0.0))),
+        bonus_fd_rush=f("rush_fd", f("bonus_fd_rb", f("bonus_fd_rush", 0.0))),
+        bonus_fd_rec=f("rec_fd", f("bonus_fd_wr", f("bonus_fd_rec", 0.0))),
         pass_yd=f("pass_yd", 0.04),
         pass_td=f("pass_td", 4.0),
         pass_int=f("pass_int", -2.0),

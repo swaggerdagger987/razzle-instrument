@@ -116,10 +116,51 @@ CREATE TABLE IF NOT EXISTS intel_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS session_events (
+  id TEXT PRIMARY KEY,
+  session_key TEXT NOT NULL,
+  gsis_id TEXT NOT NULL,
+  player_name TEXT NOT NULL DEFAULT '',
+  team TEXT NOT NULL DEFAULT '',
+  pos TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT 'Dr. Dolphin',
+  source_type TEXT NOT NULL DEFAULT 'manual_tweet',
+  source_handle TEXT NOT NULL DEFAULT 'Your Desk Note',
+  source_url TEXT NOT NULL DEFAULT '',
+  headline TEXT NOT NULL DEFAULT '',
+  raw_text TEXT NOT NULL DEFAULT '',
+  published_at TEXT NOT NULL DEFAULT '',
+  injury_status TEXT NOT NULL DEFAULT '',
+  body_part TEXT NOT NULL DEFAULT '',
+  return_week INTEGER,
+  return_date TEXT NOT NULL DEFAULT '',
+  week_play_probs TEXT NOT NULL DEFAULT '{}',
+  ros_ppg_delta_pct REAL NOT NULL DEFAULT 0.0,
+  year1_recovery_pct REAL NOT NULL DEFAULT 0.0,
+  confidence REAL NOT NULL DEFAULT 0.85,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_events_key_gsis ON session_events(session_key, gsis_id, active);
+
+CREATE TABLE IF NOT EXISTS session_overrides (
+  session_key TEXT NOT NULL,
+  gsis_id TEXT NOT NULL,
+  status_override TEXT NOT NULL DEFAULT '',
+  return_week_override INTEGER,
+  ros_ppg_delta_pct REAL,
+  year1_recovery_pct REAL,
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (session_key, gsis_id)
+);
 """
 
 _LOCK = threading.RLock()
 _SUMMARY_CACHE: dict[str, dict[str, Any]] | None = None
+_SESSION_OVERLAY_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
 _ROSTER_LOOKUP_CACHE: dict[str, Any] | None = None
 _POLLER_STARTED = False
 
@@ -141,10 +182,14 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def invalidate_intel_cache() -> None:
+def invalidate_intel_cache(session_key: str | None = None) -> None:
     global _SUMMARY_CACHE
     with _LOCK:
-        _SUMMARY_CACHE = None
+        if session_key:
+            _SESSION_OVERLAY_CACHE.pop(session_key, None)
+        else:
+            _SUMMARY_CACHE = None
+            _SESSION_OVERLAY_CACHE.clear()
     try:
         from razzle.valuation import clear_valuation_cache
 
@@ -235,10 +280,22 @@ def _load_roster_lookup() -> dict[str, Any]:
     latest_week_by_gsis: dict[str, int] = {}
 
     # Load 2026 weekly actuals to detect multi-week DNP stretches
-    wk26_path = ROOT / "screener" / "data" / "nfl" / "2026-weeks.json"
+    live_wk26 = DATA_DIR / "nfl_live" / "2026-weeks.json"
+    wk26_path = live_wk26 if live_wk26.is_file() else (ROOT / "screener" / "data" / "nfl" / "2026-weeks.json")
     if wk26_path.is_file():
         try:
             wk_pack = json.loads(wk26_path.read_text(encoding="utf-8"))
+            weeks_dict = wk_pack.get("weeks")
+            if isinstance(weeks_dict, dict):
+                for wk_str, rows in weeks_dict.items():
+                    try:
+                        w = int(wk_str)
+                    except (TypeError, ValueError):
+                        continue
+                    for row in rows or []:
+                        gid = str(row.get("gsisId") or "").strip()
+                        if gid and w > latest_week_by_gsis.get(gid, 0):
+                            latest_week_by_gsis[gid] = w
             for row in wk_pack.get("rows") or []:
                 gid = str(row.get("gsisId") or "").strip()
                 w = int(row.get("week") or 0)
@@ -1362,12 +1419,270 @@ def get_all_intel_summaries() -> dict[str, dict[str, Any]]:
         return compiled
 
 
-def get_player_intel_summary(gsis_id: str) -> dict[str, Any]:
+def get_player_intel_summary(gsis_id: str, *, session_key: str = "") -> dict[str, Any]:
     gid = resolve_gsis(gsis_id)
+    if session_key:
+        s_ov = get_session_intel_overlay(session_key)
+        if gid in s_ov:
+            return s_ov[gid]
     summary = get_all_intel_summaries().get(gid)
     if summary is not None:
         return summary
     return _compile_summary_for_player([], None)
+
+
+def _clean_session_key(session_key: str | None) -> str:
+    sk = (session_key or "").strip()
+    return sk[:128] if sk else ""
+
+
+def ingest_session_intel(
+    session_key: str,
+    gsis_id: str,
+    text: str,
+    *,
+    source_handle: str = "Your Desk Note",
+    source_url: str = "",
+    status_hint: str = "",
+    return_week: int | None = None,
+    ppg_delta_pct: float | None = None,
+    agent_override: str = "",
+) -> dict[str, Any]:
+    """Quantify and store a per-session tweet drop or desk note without touching global intel."""
+    sk = _clean_session_key(session_key)
+    if not sk:
+        raise ValueError("session_key is required for per-session intel")
+    lookup = _load_roster_lookup()
+    gid = resolve_gsis(gsis_id)
+    if not gid:
+        raise ValueError("Unable to resolve player gsis_id")
+    meta = lookup["byGsis"].get(gid) or {}
+    q = quantify_intel_text(
+        text,
+        status_hint=status_hint,
+        latest_played_week=int(meta.get("latestWeek") or 0),
+        explicit_return_week=return_week,
+        explicit_ppg_delta=ppg_delta_pct,
+    )
+    headline = text.strip().splitlines()[0][:180] if text.strip() else f"{status_hint or 'Desk Note'}"
+    ts = _now_iso()
+    ext_key = f"sess|{sk}|{gid}|{time.time_ns()}|{headline[:60]}"
+    ev_id = "s_" + hashlib.sha1(ext_key.encode("utf-8")).hexdigest()[:16]
+    probs_json = json.dumps(q.get("week_play_probs") or {})
+
+    with _LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO session_events (
+                  id, session_key, gsis_id, player_name, team, pos, agent, source_type, source_handle,
+                  source_url, headline, raw_text, published_at, injury_status, body_part,
+                  return_week, return_date, week_play_probs, ros_ppg_delta_pct,
+                  year1_recovery_pct, confidence, active, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    ev_id,
+                    sk,
+                    gid,
+                    str(meta.get("name") or ""),
+                    _norm_team(str(meta.get("team") or "")),
+                    str(meta.get("pos") or "").upper(),
+                    str(agent_override or q["agent"]),
+                    "manual_tweet",
+                    (source_handle or "Your Desk Note").strip()[:80],
+                    (source_url or "").strip()[:300],
+                    headline[:240],
+                    text.strip()[:1200],
+                    ts,
+                    str(q.get("injury_status") or ""),
+                    str(q.get("body_part") or ""),
+                    q.get("return_week"),
+                    "",
+                    probs_json,
+                    float(q.get("ros_ppg_delta_pct") or 0.0),
+                    float(q.get("year1_recovery_pct") or 0.0),
+                    float(q.get("confidence") or 0.85),
+                    1,
+                    ts,
+                    ts,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    invalidate_intel_cache(sk)
+    return {"id": ev_id, "gsisId": gid, "isSession": True, **q}
+
+
+def set_session_override(
+    session_key: str,
+    gsis_id: str,
+    *,
+    status_override: str = "",
+    return_week_override: int | None = None,
+    ros_ppg_delta_pct: float | None = None,
+    year1_recovery_pct: float | None = None,
+    note: str = "",
+    clear: bool = False,
+) -> None:
+    """Persist a per-session GM status/return/PPG override isolated to `session_key`."""
+    sk = _clean_session_key(session_key)
+    gid = resolve_gsis(gsis_id)
+    if not sk or not gid:
+        return
+    with _LOCK:
+        conn = _connect()
+        try:
+            if clear:
+                conn.execute(
+                    "DELETE FROM session_overrides WHERE session_key = ? AND gsis_id = ?",
+                    (sk, gid),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO session_overrides (
+                      session_key, gsis_id, status_override, return_week_override,
+                      ros_ppg_delta_pct, year1_recovery_pct, note, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?)
+                    ON CONFLICT(session_key, gsis_id) DO UPDATE SET
+                      status_override=excluded.status_override,
+                      return_week_override=excluded.return_week_override,
+                      ros_ppg_delta_pct=excluded.ros_ppg_delta_pct,
+                      year1_recovery_pct=excluded.year1_recovery_pct,
+                      note=excluded.note,
+                      updated_at=excluded.updated_at
+                    """,
+                    (
+                        sk,
+                        gid,
+                        status_override.strip(),
+                        return_week_override,
+                        ros_ppg_delta_pct,
+                        year1_recovery_pct,
+                        note.strip()[:240],
+                        _now_iso(),
+                    ),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    invalidate_intel_cache(sk)
+
+
+def toggle_session_event(session_key: str, event_id: str, active: bool) -> bool:
+    """Enable/disable a per-session event owned by `session_key` (never mutates global events)."""
+    sk = _clean_session_key(session_key)
+    if not sk or not event_id:
+        return False
+    with _LOCK:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "UPDATE session_events SET active = ?, updated_at = ? WHERE session_key = ? AND id = ?",
+                (1 if active else 0, _now_iso(), sk, event_id),
+            )
+            conn.commit()
+            changed = cur.rowcount > 0
+        finally:
+            conn.close()
+    if changed:
+        invalidate_intel_cache(sk)
+    return changed
+
+
+def clear_session_intel(session_key: str, gsis_id: str | None = None) -> int:
+    """Clear per-session events and overrides for `session_key` (optionally scoped to one player)."""
+    sk = _clean_session_key(session_key)
+    if not sk:
+        return 0
+    gid = resolve_gsis(gsis_id) if gsis_id else ""
+    removed = 0
+    with _LOCK:
+        conn = _connect()
+        try:
+            if gid:
+                c1 = conn.execute(
+                    "DELETE FROM session_events WHERE session_key = ? AND gsis_id = ?", (sk, gid)
+                )
+                c2 = conn.execute(
+                    "DELETE FROM session_overrides WHERE session_key = ? AND gsis_id = ?", (sk, gid)
+                )
+            else:
+                c1 = conn.execute("DELETE FROM session_events WHERE session_key = ?", (sk,))
+                c2 = conn.execute("DELETE FROM session_overrides WHERE session_key = ?", (sk,))
+            conn.commit()
+            removed = int(c1.rowcount or 0) + int(c2.rowcount or 0)
+        finally:
+            conn.close()
+    invalidate_intel_cache(sk)
+    return removed
+
+
+def get_session_intel_overlay(session_key: str | None) -> dict[str, dict[str, Any]]:
+    """Return gsis_id -> compiled summary overlay for players touched by `session_key`."""
+    sk = _clean_session_key(session_key)
+    if not sk:
+        return {}
+    with _LOCK:
+        cached = _SESSION_OVERLAY_CACHE.get(sk)
+        if cached is not None:
+            return cached
+
+        conn = _connect()
+        try:
+            s_ev_rows = conn.execute(
+                "SELECT * FROM session_events WHERE session_key = ? "
+                "ORDER BY active DESC, published_at DESC, updated_at DESC",
+                (sk,),
+            ).fetchall()
+            s_ov_rows = conn.execute(
+                "SELECT * FROM session_overrides WHERE session_key = ?",
+                (sk,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        if not s_ev_rows and not s_ov_rows:
+            if len(_SESSION_OVERLAY_CACHE) > 256:
+                _SESSION_OVERLAY_CACHE.clear()
+            _SESSION_OVERLAY_CACHE[sk] = {}
+            return {}
+
+        s_by_gsis: dict[str, list[dict[str, Any]]] = {}
+        for r in s_ev_rows:
+            d = dict(r)
+            d["isSession"] = True
+            s_by_gsis.setdefault(str(d["gsis_id"]), []).append(d)
+        s_ov_map: dict[str, dict[str, Any]] = {}
+        for r in s_ov_rows:
+            d = dict(r)
+            d["isSession"] = True
+            s_ov_map[str(d["gsis_id"])] = d
+
+        touched_gids = set(s_by_gsis.keys()) | set(s_ov_map.keys())
+        global_all = get_all_intel_summaries()
+        overlay: dict[str, dict[str, Any]] = {}
+        for gid in touched_gids:
+            g_sum = global_all.get(gid) or {}
+            g_events = list(g_sum.get("events") or [])
+            g_ov = g_sum.get("override")
+            s_events = s_by_gsis.get(gid, [])
+            s_ov = s_ov_map.get(gid)
+            merged_events = s_events + g_events
+            eff_ov = s_ov if s_ov is not None else g_ov
+            compiled = _compile_summary_for_player(merged_events, eff_ov)
+            compiled["hasSessionOverlay"] = True
+            compiled["hasSessionOverride"] = bool(s_ov)
+            compiled["sessionEventCount"] = sum(1 for e in s_events if int(e.get("active", 1)) == 1)
+            overlay[gid] = compiled
+
+        if len(_SESSION_OVERLAY_CACHE) > 256:
+            _SESSION_OVERLAY_CACHE.clear()
+        _SESSION_OVERLAY_CACHE[sk] = overlay
+        return overlay
 
 
 def compute_team_ripples(

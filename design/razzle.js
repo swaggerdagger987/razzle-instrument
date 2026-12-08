@@ -1199,6 +1199,139 @@
       return;
     }
 
+    const pCopyMd = ev.target.closest("[data-player-copy-md]");
+    if (pCopyMd) {
+      const jEl = document.getElementById("rz-player-share-data");
+      if (!jEl) return;
+      try {
+        const d = JSON.parse(jEl.textContent || "{}");
+        const b = d.bridge || {};
+        const p = d.pillars || {};
+        const md = [
+          "### " + d.name + " (" + d.pos + " · " + d.team + ") — " + String(d.mode || "dynasty").toUpperCase() + " Tear Sheet",
+          "",
+          "| Metric | Value |",
+          "|:---|---:|",
+          "| **Intrinsic DCF** | **" + fmtI(d.intrinsic) + "** |",
+          "| Market Precedent | " + fmtI(d.market) + " (" + (d.edgePct != null ? fmtSigned(d.edgePct, 1) + "%" : "—") + ") |",
+          "| Peer Comps | " + fmtI(p.comps) + " |",
+          "| Projected PPG / σ | " + Number(d.ppg || 0).toFixed(1) + " ± " + Number(d.sd || 0).toFixed(1) + " |",
+          "| Relative Dominance | " + (d.vorpBadge || (d.vorpAvg != null ? fmtSigned(d.vorpAvg, 1) + " VORP/wk" : "—")) + " |",
+          "| Valuation Bridge | Base " + fmtI(b.healthyBase) + " + Avail " + fmtSigned(b.availabilityDelta, 0) + " + News " + fmtSigned(b.newsDelta, 0) + " + Gut " + fmtSigned(b.gutDelta, 0) + " = **" + fmtI(b.finalIntrinsic) + "** |",
+          "",
+          "*Audited on [razzle.lol](" + window.location.href + ")*",
+        ].join("\n");
+        const flash = function () {
+          const orig = pCopyMd.dataset.origLabel || pCopyMd.textContent;
+          pCopyMd.dataset.origLabel = orig;
+          pCopyMd.textContent = "Reddit Table Copied ✓";
+          pCopyMd.classList.add("is-copied");
+          setTimeout(function () { pCopyMd.textContent = orig; pCopyMd.classList.remove("is-copied"); }, 1800);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(md).then(flash).catch(flash);
+        } else {
+          flash();
+        }
+      } catch (_) {}
+      return;
+    }
+
+    const pSavePng = ev.target.closest("[data-player-save-png]");
+    if (pSavePng) {
+      const jEl = document.getElementById("rz-player-share-data");
+      if (!jEl) return;
+      try {
+        const d = JSON.parse(jEl.textContent || "{}");
+        const b = d.bridge || {};
+        const scale = 2;
+        const W = 760;
+        const H = 310;
+        const canvas = document.createElement("canvas");
+        canvas.width = W * scale;
+        canvas.height = H * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+
+        ctx.fillStyle = "#ede0cf";
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#f7efe5";
+        ctx.strokeStyle = "#2d1f14";
+        ctx.lineWidth = 2.5;
+        ctx.fillRect(20, 20, W - 40, H - 40);
+        ctx.strokeRect(20, 20, W - 40, H - 40);
+        const posCol = { QB: "#5b7fff", RB: "#2ec4b6", WR: "#d97757", TE: "#8b5cf6" }[d.pos] || "#d97757";
+        ctx.fillStyle = posCol;
+        ctx.fillRect(21, 21, W - 42, 7);
+
+        ctx.fillStyle = "#8a7565";
+        ctx.font = "700 11px 'Space Mono', monospace";
+        ctx.fillText((d.pos || "") + " · " + (d.team || "") + " · " + String(d.mode || "dynasty").toUpperCase() + " VALUATION BRIDGE", 42, 54);
+        ctx.fillStyle = "#2d1f14";
+        ctx.font = "700 28px 'Plus Jakarta Sans', sans-serif";
+        ctx.fillText(d.name || "Player", 42, 86);
+
+        ctx.textAlign = "right";
+        ctx.font = "700 34px 'Space Mono', monospace";
+        ctx.fillText(fmtI(d.intrinsic), W - 42, 84);
+        ctx.font = "700 11px 'Space Mono', monospace";
+        ctx.fillStyle = "#5c4a3d";
+        ctx.fillText("MKT " + fmtI(d.market) + (d.edgePct != null ? " (" + fmtSigned(d.edgePct, 1) + "%)" : ""), W - 42, 102);
+
+        ctx.textAlign = "left";
+        if (d.vorpBadge) {
+          ctx.fillStyle = "#1f8a7f";
+          ctx.font = "700 12px 'Space Mono', monospace";
+          ctx.fillText("RELATIVE DOMINANCE: " + d.vorpBadge, 42, 114);
+        }
+
+        const steps = [
+          ["HEALTHY BASE", fmtI(b.healthyBase)],
+          ["AVAILABILITY", fmtSigned(b.availabilityDelta, 0)],
+          ["NEWS INTEL", fmtSigned(b.newsDelta, 0)],
+          ["YOUR GUT", fmtSigned(b.gutDelta, 0)],
+          ["FINAL DCF", fmtI(b.finalIntrinsic)],
+        ];
+        const bx0 = 42;
+        const bw = 128;
+        steps.forEach(function (st, idx) {
+          const x = bx0 + idx * (bw + 10);
+          ctx.fillStyle = idx === 4 ? "#f5eacc" : "#ede0cf";
+          ctx.strokeStyle = idx === 4 ? "#2d1f14" : "rgba(45,31,20,0.18)";
+          ctx.lineWidth = idx === 4 ? 2 : 1;
+          ctx.fillRect(x, 142, bw, 76);
+          ctx.strokeRect(x, 142, bw, 76);
+          ctx.fillStyle = "#8a7565";
+          ctx.font = "700 9.5px 'Space Mono', monospace";
+          ctx.fillText(st[0], x + 10, 164);
+          ctx.fillStyle = "#2d1f14";
+          ctx.font = "700 20px 'Space Mono', monospace";
+          ctx.fillText(st[1], x + 10, 198);
+        });
+
+        ctx.fillStyle = "#5c4a3d";
+        ctx.font = "600 12px 'Space Mono', monospace";
+        ctx.fillText("PROJ " + Number(d.ppg || 0).toFixed(1) + " PPG · σ ±" + Number(d.sd || 0).toFixed(1), 42, 254);
+        ctx.fillStyle = "#8a7565";
+        ctx.font = "italic 600 16px 'Caveat', cursive";
+        ctx.textAlign = "right";
+        ctx.fillText("razzle.lol — let's razzle dazzle em baby", W - 40, 256);
+
+        const a = document.createElement("a");
+        a.download = "razzle-" + String(d.name || "player").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-bridge.png";
+        a.href = canvas.toDataURL("image/png");
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        const orig = pSavePng.dataset.origLabel || pSavePng.textContent;
+        pSavePng.dataset.origLabel = orig;
+        pSavePng.textContent = "PNG Saved ✓";
+        pSavePng.classList.add("is-copied");
+        setTimeout(function () { pSavePng.textContent = orig; pSavePng.classList.remove("is-copied"); }, 1800);
+      } catch (_) {}
+      return;
+    }
+
     const expBtn = ev.target.closest("[data-export-svg]");
     if (expBtn) {
       const svgId = expBtn.getAttribute("data-export-svg");

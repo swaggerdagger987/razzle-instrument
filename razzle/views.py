@@ -142,11 +142,17 @@ def render_portfolio_desk(
     targets = league_intel.get("tradeTargets") or []
     trades = league_intel.get("precedentTrades") or []
 
-    # Compact 1-line Soundbank quick-switch bar right on Home
+    # Compact 1-line Soundbank quick-switch bar right on Home (hide Dynasty-only presets in Redraft)
+    redraft_keys = ("baseline", "fade_tds", "konami_spikes", "floor_machine")
+    preset_items = (
+        [(k, THESIS_PRESETS[k]) for k in redraft_keys if k in THESIS_PRESETS]
+        if not sc.is_dynasty
+        else list(THESIS_PRESETS.items())[:6]
+    )
     quick_presets = "".join(
         f'<button type="submit" name="preset" value="{escape(k)}" class="preset-chip{" on" if thesis.name == p.name else ""}">'
         f"{escape(p.name)}</button>"
-        for k, p in list(THESIS_PRESETS.items())[:6]
+        for k, p in preset_items
     )
     thesis_ribbon = f"""
 <form method="post" action="/engine/thesis" class="cockpit-ribbon card">
@@ -263,17 +269,19 @@ def render_portfolio_desk(
             pb_formula = f"Trade Pressure = {my['pressure']} / 100 ({my['pressureTier']})"
 
         p_intr = my.get("playerIntrinsic", my["intrinsicValue"] - my["picksValue"])
+        lineup_mu_disp = float(my["weeklyMu"])
+        lineup_sd_disp = float(my["weeklySd"])
         math_drawer_html = f"""
   <details class="math-disclosure" style="margin-top:14px;">
-    <summary>Show the Math &amp; What Changes Your Odds <span class="math-summary-meta">Lineup {sum_ppg:.1f} · {mc_draws:,} sims · Pressure {my['pressure']}/100</span></summary>
+    <summary>Show the Math &amp; What Changes Your Odds <span class="math-summary-meta">Lineup {lineup_mu_disp:.1f} · {mc_draws:,} sims · Pressure {my['pressure']}/100</span></summary>
     <div class="math-body">
       <div class="math-step">
         <div class="math-step-head">
           <span class="math-step-num">01</span>
           <span class="math-step-title">Optimal Lineup Sum {_tip('optimal_lineup')}</span>
-          <span class="math-step-out">{sum_ppg:.2f} ± {calc_sd:.2f} PPG</span>
+          <span class="math-step-out">{lineup_mu_disp:.1f} ± {lineup_sd_disp:.1f} PPG</span>
         </div>
-        <div class="math-formula-bar">Σ Active Starter PPG = {sum_ppg:.2f} · Weekly σ = √(Σ σ²) = ±{calc_sd:.2f}</div>
+        <div class="math-formula-bar">Σ Active Starter PPG = {sum_ppg:.2f} (Lineup {lineup_mu_disp:.1f}) · Weekly σ = √(Σ σ²) = ±{calc_sd:.2f}</div>
         <p class="meta-sm" style="margin:6px 0 0;">{starter_chips}</p>
       </div>
       <div class="math-step">
@@ -325,6 +333,99 @@ def render_portfolio_desk(
   {math_drawer_html}
 </section>
 """
+
+        # "This Week's Matchup & Start/Sit Audit" card (A4)
+        matchup_html = ""
+        audit = league_intel.get("weeklyAudit")
+        if isinstance(audit, dict) and audit.get("week"):
+            swaps = audit.get("swaps") or []
+            alerts = audit.get("alerts") or []
+            pts_left = float(audit.get("pointsLeftOnBench") or 0.0)
+            has_swaps = bool(swaps) or pts_left >= 1.0
+            opp_lbl = audit.get("opponentLabel") or "Bye / Open"
+            wk_num = int(audit["week"])
+            win_p = float(audit.get("winProbPct") or 50.0)
+            med_p = audit.get("medianBeatPct")
+            my_act_proj = float(audit.get("myActualProj") or my["weeklyMu"])
+            my_opt_proj = float(audit.get("myOptimalProj") or my["weeklyMu"])
+            opp_proj = float(audit.get("oppProj") or 0.0)
+            my_live_pts = float(audit.get("myActualPts") or 0.0)
+            opp_live_pts = float(audit.get("oppActualPts") or 0.0)
+            is_live_wk = bool(audit.get("isLive"))
+
+            prob_pills = f'<span class="matchup-prob-pill">Win {win_p:.0f}%</span>'
+            if sc.league_average_match and med_p is not None:
+                prob_pills += f'<span class="matchup-prob-pill">Beat Median {float(med_p):.0f}%</span>'
+
+            if swaps:
+                s_items = []
+                for sw in swaps[:4]:
+                    urg = str(sw.get("starterInjury") or "").lower() in ("out", "ir", "pup", "doubtful", "questionable", "season-ending ir")
+                    b_link = f'<a href="/player?gsis={urllib.parse.quote(sw["benchGsis"])}"><strong>{escape(sw["benchName"])}</strong></a>' if sw.get("benchGsis") else f'<strong>{escape(sw["benchName"])}</strong>'
+                    st_link = f'<a href="/player?gsis={urllib.parse.quote(sw["starterGsis"])}">{escape(sw["starterName"])}</a>' if sw.get("starterGsis") else escape(sw["starterName"])
+                    inj_tag = f' <span class="ticker-inj">{escape(sw["starterInjury"])}</span>' if sw.get("starterInjury") else ""
+                    s_items.append(
+                        f'<div class="swap-alert-row{" is-urgent" if urg else ""}">'
+                        f'<div class="swap-main">'
+                        f'<span>Start {b_link} <span class="pos {escape(sw["benchPos"])}">{escape(sw["benchPos"])}</span> over {st_link} ({escape(sw["starterSlot"])}){inj_tag}</span>'
+                        f'<span class="swap-reason">{escape(sw.get("reason") or "")}</span>'
+                        f'</div>'
+                        f'<span class="swap-gain-pill">+{float(sw.get("gainPpg") or 0):.1f} PPG</span>'
+                        f'</div>'
+                    )
+                swap_rows_html = '<div class="swap-alert-list">' + "".join(s_items) + "</div>"
+            else:
+                clean_msg = alerts[0] if alerts else "Optimal lineup locked — your active starters match Razzle's highest projected lineup."
+                swap_rows_html = f'<p class="meta-sm" style="margin:10px 0 0;">✓ {escape(clean_msg)}</p>'
+
+            alerts_math = "".join(f"<li>{escape(al)}</li>" for al in alerts)
+            live_sub = f"Live {my_live_pts:.1f} · Proj {my_act_proj:.1f}" if is_live_wk and my_live_pts > 0 else f"Optimal {my_opt_proj:.1f} PPG"
+            opp_sub = f"Live {opp_live_pts:.1f} · Proj {opp_proj:.1f}" if is_live_wk and opp_live_pts > 0 else escape(opp_lbl)
+            bench_val = f"+{pts_left:.1f} PPG" if pts_left >= 0.5 else "0.0 · Set ✓"
+            matchup_html = f"""
+<section class="matchup-audit-card card {'has-swaps' if has_swaps else 'is-clean'}">
+  <div class="matchup-head">
+    <div>
+      <p class="kicker" style="margin:0;">This Week's Matchup &amp; Start/Sit Audit {_tip('start_sit_audit')}</p>
+      <h3 style="margin:4px 0 0;">Week {wk_num} · {escape(my['label'])} vs {escape(opp_lbl)}</h3>
+    </div>
+    <div class="matchup-probs">{prob_pills}</div>
+  </div>
+  <div class="matchup-score-rail">
+    <div class="matchup-score-box">
+      <span class="label">Your Active Proj</span>
+      <strong class="value">{my_act_proj:.1f}</strong>
+      <span class="meta-sm">{live_sub}</span>
+    </div>
+    <div class="matchup-score-box">
+      <span class="label">Opponent Proj</span>
+      <strong class="value">{opp_proj:.1f}</strong>
+      <span class="meta-sm">{opp_sub}</span>
+    </div>
+    <div class="matchup-score-box">
+      <span class="label">Points Left on Bench</span>
+      <strong class="value{' edge-down' if pts_left >= 1.5 else ' edge-up'}">{bench_val}</strong>
+      <span class="meta-sm">{len(swaps)} swap{'s' if len(swaps) != 1 else ''} flagged</span>
+    </div>
+  </div>
+  {swap_rows_html}
+  <details class="math-disclosure" style="margin-top:12px;">
+    <summary>Show the Math · Matchup &amp; Start/Sit Check <span class="math-summary-meta">{my_act_proj:.1f} vs {opp_proj:.1f} · Win {win_p:.0f}%</span></summary>
+    <div class="math-body">
+      <div class="math-step">
+        <div class="math-step-head">
+          <span class="math-step-num">01</span>
+          <span class="math-step-title">Actual Starters vs Razzle Optimal</span>
+          <span class="math-step-out">Gap {pts_left:+.1f} PPG</span>
+        </div>
+        <div class="math-formula-bar">Optimal ({my_opt_proj:.1f}) − Active Starters ({my_act_proj:.1f}) = {pts_left:.1f} PPG left on bench</div>
+        {f'<ul class="meta-sm" style="margin:6px 0 0;padding-left:18px;">{alerts_math}</ul>' if alerts_math else ''}
+      </div>
+    </div>
+  </details>
+</section>
+"""
+        hero_html = hero_html + matchup_html
 
     # Tab 1: Lean, Scannable 7-Column Standings Table (row click inspects Roster & Math)
     ledger_rows = []
@@ -398,7 +499,8 @@ def render_portfolio_desk(
 </div>
 """
 
-    # Tab 3: Mispriced Trade Targets
+    # Tab 3: Mispriced Trade Targets (routes directly into League Lab with pre-staged move!)
+    my_rid_q = int(my["roster_id"]) if my else 0
     t_rows = "".join(
         f'<tr>'
         f'<td><span class="pos {escape(t["pos"])}">{escape(t["pos"])}</span> '
@@ -407,7 +509,7 @@ def render_portfolio_desk(
         f'<td class="num"><strong>{_fmt_i(t["intrinsic"])}</strong></td>'
         f'<td class="num">{_fmt_i(t["market"])}</td>'
         f'<td class="num"><span class="edge-pill edge-pos">{t["edgePct"]:+.1f}%</span></td>'
-        f'<td class="num"><a class="btn-export" href="/trade?b1={urllib.parse.quote(t["gsisId"])}&team_b={t["ownerRid"]}">Simulate →</a></td>'
+        f'<td class="num"><a class="btn-export" href="/league-lab?a={my_rid_q}&b={t["ownerRid"]}&stage={urllib.parse.quote(t["gsisId"])}:{t["ownerRid"]}:{my_rid_q}">Simulate in Lab →</a></td>'
         "</tr>"
         for t in targets
     )

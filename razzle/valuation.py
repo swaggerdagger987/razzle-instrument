@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import statistics
@@ -13,6 +14,7 @@ from razzle.headshots import headshot_url_for_player, resolve_sleeper_player
 from razzle.intel import get_all_intel_summaries
 from razzle.market import load_market_index, lookup_market, norm_name
 from razzle.scoring import LeagueScoring, default_scoring
+from razzle.stats_sync import resolve_nfl_data_file
 from razzle.thesis import UserThesis
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +30,20 @@ def clear_valuation_cache() -> None:
     with _CACHE_LOCK:
         _VAL_CACHE.clear()
 
+
+def reload_base_accounting() -> None:
+    """Drop cached NFL accounting packs and valuations so newly synced weekly files load immediately."""
+    global _BASE_DATA
+    with _CACHE_LOCK:
+        _BASE_DATA = None
+        _VAL_CACHE.clear()
+
 # Positional aging curve parameters: (peak_age, pre_peak_slope, post_peak_decay)
 AGE_CURVE = {
     "QB": (28.0, 0.025, 0.012),
-    "RB": (24.0, 0.030, 0.058),
-    "WR": (26.0, 0.032, 0.028),
-    "TE": (27.0, 0.035, 0.024),
+    "RB": (24.5, 0.030, 0.048),
+    "WR": (27.0, 0.032, 0.020),
+    "TE": (27.0, 0.035, 0.022),
 }
 
 DURABILITY_GAMES = {"QB": 15.8, "RB": 14.3, "WR": 15.2, "TE": 15.0}
@@ -61,10 +71,10 @@ def _load_base_accounting() -> dict[str, Any]:
         if _BASE_DATA is not None:
             return _BASE_DATA
 
-    p26 = _safe_json(NFL_DATA / "2026.json").get("players") or []
+    p26 = _safe_json(resolve_nfl_data_file("2026.json")).get("players") or []
     p25 = _safe_json(NFL_DATA / "2025.json").get("players") or []
     p24 = _safe_json(NFL_DATA / "2024.json").get("players") or []
-    w26 = _safe_json(NFL_DATA / "2026-weeks.json").get("weeks") or {}
+    w26 = _safe_json(resolve_nfl_data_file("2026-weeks.json")).get("weeks") or {}
     w25 = _safe_json(NFL_DATA / "2025-weeks.json").get("weeks") or {}
     meta = _safe_json(NFL_DATA / "player-meta.json").get("players") or {}
     eng_snap = _safe_json(ENGINE_DATA / "screener.json").get("players") or {}
@@ -123,6 +133,7 @@ def _load_base_accounting() -> dict[str, Any]:
         "by26": by26,
         "by25": by25,
         "by24": by24,
+        "w26": w26,
         "weeklyPpr": weekly_ppr,
         "teamPpr": team_ppr,
         "meta": meta,
@@ -139,10 +150,10 @@ def age_multiplier(pos: str, age: float, *, rb_cliff: int = 0) -> float:
     p = pos.upper()
     peak, pre_slope, post_decay = AGE_CURVE.get(p, (26.0, 0.03, 0.03))
     if p == "RB" and rb_cliff != 0:
-        # -100 = harsh Age 24 cliff (peak 22.4, decay 0.095); +100 = Marathon (peak 26.2, decay 0.026)
+        # -100 = harsh Age 24 cliff (peak 22.5, decay 0.088); +100 = Marathon (peak 26.5, decay 0.022)
         t = rb_cliff / 100.0
-        peak = 24.0 + 2.0 * t
-        post_decay = max(0.022, 0.058 * (1.0 - 0.56 * t))
+        peak = 24.5 + 2.0 * t
+        post_decay = max(0.020, 0.048 * (1.0 - 0.62 * t))
     diff = float(age) - peak
     if diff <= 0:
         return max(0.76, min(1.06, 1.0 + 0.012 * abs(diff) - pre_slope * 0.25 * max(0.0, abs(diff) - 2.0)))
@@ -308,11 +319,99 @@ def _pct_ranks(values: dict[str, float]) -> dict[str, int]:
     }
 
 
+def _compute_empirical_weekly_vorp(
+    w26: dict[str, list[dict[str, Any]]],
+    sc: LeagueScoring,
+) -> tuple[dict[str, float], dict[str, list[dict[str, Any]]], dict[str, int]]:
+    """Compute week-by-week empirical replacement R_{pos,w}, weekly VORP, and positional Z-scores from 2026 box scores."""
+    cutoffs = sc.positional_starter_cutoffs()
+    static_rep = sc.positional_replacement_ppg()
+    emp_week_reps: dict[str, list[float]] = {"QB": [], "RB": [], "WR": [], "TE": []}
+    player_weeks: dict[str, list[dict[str, Any]]] = {}
+
+    week_keys = sorted((k for k in (w26 or {}).keys() if str(k).isdigit()), key=lambda x: int(x))
+    for wk_str in week_keys:
+        wk_num = int(wk_str)
+        rows = w26.get(wk_str) or []
+        by_pos: dict[str, list[tuple[str, float]]] = {"QB": [], "RB": [], "WR": [], "TE": []}
+        for row in rows:
+            pos = str(row.get("pos") or "").upper()
+            gid = str(row.get("gsisId") or "").strip()
+            if pos not in by_pos or not gid:
+                continue
+            pts = sc.score_stat_row(row)
+            touched = (
+                float(row.get("att") or 0) > 0
+                or float(row.get("car") or 0) > 0
+                or float(row.get("tgt") or 0) > 0
+                or float(row.get("rec") or 0) > 0
+                or abs(pts) > 0.01
+            )
+            if not touched:
+                continue
+            by_pos[pos].append((gid, pts))
+
+        for pos, entries in by_pos.items():
+            if not entries:
+                continue
+            scores_desc = sorted((pts for _, pts in entries), reverse=True)
+            rk = cutoffs[pos]
+            rep_w = scores_desc[min(len(scores_desc) - 1, rk - 1)]
+            emp_week_reps[pos].append(rep_w)
+            mu_w = statistics.mean(scores_desc)
+            sd_w = statistics.pstdev(scores_desc) if len(scores_desc) > 1 else 4.0
+            sd_safe = max(1.0, sd_w)
+            for gid, pts in entries:
+                player_weeks.setdefault(gid, []).append(
+                    {
+                        "week": wk_num,
+                        "pts": round(pts, 1),
+                        "repPts": round(rep_w, 1),
+                        "vorp": round(pts - rep_w, 1),
+                        "z": round((pts - mu_w) / sd_safe, 2),
+                    }
+                )
+
+    rep_map: dict[str, float] = {}
+    for pos in ("QB", "RB", "WR", "TE"):
+        base_r = static_rep[pos]
+        if emp_week_reps[pos]:
+            raw_emp = statistics.mean(emp_week_reps[pos])
+            # Safely bound empirical replacement to protect extreme/sparse custom leagues
+            bounded = max(base_r * 0.72, min(base_r * 1.28, raw_emp))
+            rep_map[pos] = round(bounded, 2)
+        else:
+            rep_map[pos] = round(base_r, 2)
+
+    return rep_map, player_weeks, cutoffs
+
+
+def _session_intel_digest(session_intel: dict[str, dict[str, Any]] | None) -> str:
+    if not session_intel:
+        return ""
+    compact = [
+        (
+            gid,
+            str(s.get("status") or ""),
+            float(s.get("rosAvailabilityRatio", 1.0)),
+            float(s.get("rosPpgDeltaPct", 0.0)),
+            float(s.get("year1RecoveryPct", 0.0)),
+            int(s.get("activeEventCount") or 0),
+            str(s.get("updatedAt") or ""),
+            str(s.get("headline") or "")[:80],
+        )
+        for gid, s in sorted(session_intel.items())
+    ]
+    raw = json.dumps(compact, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:16]
+
+
 def compute_valuations(
     thesis: UserThesis | None = None,
     scoring: LeagueScoring | None = None,
     *,
     sleeper_index: dict[str, dict[str, Any]] | None = None,
+    session_intel: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute the full four-pillar valuation universe under all 8 niche football levers."""
     th = thesis or UserThesis()
@@ -322,7 +421,9 @@ def compute_valuations(
     effective_sf = sc.is_superflex if scoring is not None else th.superflex
     num_qbs = 2 if effective_sf else 1
 
-    cache_key = f"{th.to_json()}|{sc.format_badge}|{effective_dynasty}|{num_qbs}|{int(sc.league_average_match)}"
+    sess_hash = _session_intel_digest(session_intel)
+    sc_sig = f"{sc.format_badge}|{sc.pass_td}|{sc.pass_int}|{sc.bonus_fd_pass}|{sc.bonus_fd_rush}|{sc.bonus_fd_rec}|{int(sc.best_ball)}|{tuple(sorted(sc.starting_slots.items()))}"
+    cache_key = f"{th.to_json()}|{sc_sig}|{effective_dynasty}|{num_qbs}|{int(sc.league_average_match)}|{sess_hash}"
     with _CACHE_LOCK:
         hit = _VAL_CACHE.get(cache_key)
         if hit is not None:
@@ -342,7 +443,7 @@ def compute_valuations(
             if gid:
                 gsis_to_sleeper[gid] = str(sid)
 
-    rep_map = sc.positional_replacement_ppg()
+    rep_map, player_weeks_26, starter_cutoffs = _compute_empirical_weekly_vorp(base.get("w26") or {}, sc)
     scale_key = f"{'dynasty' if effective_dynasty else 'redraft'}_{'sf' if effective_sf else '1qb'}"
     pos_scales = POS_VALUE_SCALE[scale_key]
     horizon = th.effective_horizon if effective_dynasty else 1
@@ -381,7 +482,7 @@ def compute_valuations(
         mkt = lookup_market(market_idx, sleeper_id=sid, name=name, pos=pos)
         if not sid and mkt and mkt.get("sleeperId"):
             sid = str(mkt["sleeperId"])
-        p_intel = intel_summaries.get(gid) or {
+        p_intel = (session_intel.get(gid) if session_intel else None) or intel_summaries.get(gid) or {
             "status": "Active",
             "severity": "ok",
             "bodyPart": "",
@@ -395,6 +496,9 @@ def compute_valuations(
             "year1RecoveryPct": 0.0,
             "headline": "",
             "hasOverride": False,
+            "hasSessionOverlay": False,
+            "hasSessionOverride": False,
+            "sessionEventCount": 0,
             "activeEventCount": 0,
         }
 
@@ -458,7 +562,9 @@ def compute_valuations(
         num_no_td = 0.0
         w_eng = w26 = w25 = w24 = 0.0
         if eng_proj is not None and eng_proj > 0:
-            w_eng = 4.5 * w_eng_mult
+            # Decay preseason prior gracefully as live 2026 sample grows (4.5 at 0 gp -> 1.8 at 12+ gp)
+            eng_base_w = max(1.8, 4.5 - 0.225 * min(12.0, gp26))
+            w_eng = eng_base_w * w_eng_mult
             num += eng_proj * w_eng
             num_no_td += eng_proj * w_eng
             den += w_eng
@@ -728,6 +834,13 @@ def compute_valuations(
         pos_scale = pos_scales[pos]
         draft_opt_scale = max(0.0, 1.0 + 1.2 * t_draft)
         option_val = (rec["dcScore"] * 10.0 * draft_opt_scale) if (effective_dynasty and age0 <= 25.0) else 0.0
+        if not effective_dynasty:
+            option_note = "0 in Redraft (youth draft-pedigree option applies to Dynasty only)"
+        elif option_val > 0:
+            pk_lbl = f"NFL Pick #{int(rec['draftPick'])}" if rec.get("draftPick") else "UDFA floor"
+            option_note = f"Youth draft-pedigree option: Age {age0:.0f} ≤ 25 · {pk_lbl} (DC {rec['dcScore']:.0f}, Draft Faith {th.draft_faith:+d})"
+        else:
+            option_note = f"0 (Age {age0:.0f} > 25; youth draft-pedigree option tapers off after age 25)"
 
         def to_equity(pv_val: float, *, allow_zero: bool = False) -> int:
             if allow_zero and pv_val <= 1e-6:
@@ -776,6 +889,12 @@ def compute_valuations(
                 }
             )
         ppg_meta = rec["_ppgMeta"]
+        sunday_ppg = round(rec["thesisPpg"] * ros_news_mult, 2)
+        adj_bits = []
+        if abs(median_cf_adj) >= 0.01:
+            adj_bits.append(f"League Median floor {median_cf_adj:+.2f}")
+        if abs(cf_ppg_adj) >= 0.01:
+            adj_bits.append(f"Ceiling/Floor lever {cf_ppg_adj:+.2f}")
         math_breakdown = {
             "ppgSteps": {
                 "season26": ppg_meta["season26"],
@@ -791,7 +910,10 @@ def compute_valuations(
                 "nudgeMult": ppg_meta["nudgeMultExact"],
                 "rosNewsMult": round(ros_news_mult, 4),
                 "basePpg": rec["basePpg"],
+                "rawThesisPpg": rec["thesisPpg"],
+                "sundayPpg": sunday_ppg,
                 "finalPpg": round(eff_ppg0, 3),
+                "adjSummary": " · ".join(adj_bits),
                 "fallbackUsed": ppg_meta["fallbackUsed"],
             },
             "dcfModel": {
@@ -799,6 +921,7 @@ def compute_valuations(
                 "horizonYears": int(horizon),
                 "discountRate": round(r_mid, 4),
                 "replacementPpg": round(rep, 2),
+                "starterCutoff": int(starter_cutoffs[pos]),
                 "durabilityGames": round(games_base, 2),
                 "rosGamesTotal": int(p_intel.get("rosGamesTotal", 4)),
                 "rosExpectedGames": round(float(p_intel.get("expectedRosGames", 4.0)), 2),
@@ -808,6 +931,7 @@ def compute_valuations(
                 "posScale": round(pos_scale, 4),
                 "factorTilt": round(factor_tilt, 6),
                 "optionVal": round(option_val, 4),
+                "optionNote": option_note,
                 "normAnchor": round(norm_anchor, 4),
                 "allowZero": bool(allow_zero),
                 "pvTotal": pv_total_exact,
@@ -886,6 +1010,7 @@ def compute_valuations(
             "intel": p_intel,
             "valuationBridge": bridge,
             "mathBreakdown": math_breakdown,
+            "relativeDominance": {},
             "thesisPpg": round(rec["thesisPpg"] * ros_news_mult, 2),
             "basePpg": rec["basePpg"],
             "weeklySd": rec["weeklySd"],
@@ -1068,13 +1193,87 @@ def compute_valuations(
         pos_cnt[p] = pos_cnt.get(p, 0) + 1
         row["intrinsicPosRank"] = pos_cnt[p]
 
+    # Step 6: Populate Empirical Weekly VORP ("Relative Dominance") per player & positional ranks
+    for pos, gids in pos_buckets.items():
+        if not gids:
+            continue
+        rep_pos = rep_map[pos]
+        cutoff_n = int(starter_cutoffs[pos])
+        metrics_by_g: dict[str, dict[str, Any]] = {}
+        for g in gids:
+            wks = player_weeks_26.get(g) or []
+            if wks:
+                w_avg = round(statistics.mean(w["vorp"] for w in wks), 2)
+                w_tot = round(sum(w["vorp"] for w in wks), 1)
+                pos_rate = round(100.0 * sum(1 for w in wks if w["vorp"] > 0.0) / len(wks), 1)
+                z_avg = round(statistics.mean(w["z"] for w in wks), 2)
+            else:
+                w_avg = round(valuations[g]["thesisPpg"] - rep_pos, 2)
+                w_tot = 0.0
+                pos_rate = 0.0
+                z_avg = 0.0
+            metrics_by_g[g] = {
+                "weeklyVorpAvg": w_avg,
+                "weeklyVorpTotal": w_tot,
+                "positiveVorpRate": pos_rate,
+                "avgWeeklyZ": z_avg,
+                "empiricalRepPpg": rep_pos,
+                "starterCutoff": cutoff_n,
+                "weeksPlayed": len(wks),
+                "weeks": wks,
+            }
+
+        # Rank players with 3+ 2026 games ahead of small samples, then by weeklyVorpAvg
+        ordered = sorted(
+            gids,
+            key=lambda g: (
+                2 if metrics_by_g[g]["weeksPlayed"] >= 3 else (1 if metrics_by_g[g]["weeksPlayed"] >= 1 else 0),
+                metrics_by_g[g]["weeklyVorpAvg"],
+                metrics_by_g[g]["weeklyVorpTotal"],
+            ),
+            reverse=True,
+        )
+        active_total = max(1, sum(1 for g in gids if metrics_by_g[g]["weeksPlayed"] >= 1))
+        total_at_pos = len(ordered)
+        for rk, g in enumerate(ordered, start=1):
+            m = metrics_by_g[g]
+            denom_rk = active_total if m["weeksPlayed"] >= 1 else total_at_pos
+            top_pct = max(1, min(99, int(round(100.0 * min(rk, denom_rk) / max(1, denom_rk)))))
+            if m["weeksPlayed"] >= 1:
+                if top_pct <= 25:
+                    badge = f"{m['weeklyVorpAvg']:+.1f} VORP/wk · Top {top_pct}% {pos} ({pos}{rk})"
+                else:
+                    badge = f"{m['weeklyVorpAvg']:+.1f} VORP/wk · {pos}{rk} ({m['positiveVorpRate']:.0f}% starter wks)"
+            else:
+                badge = f"0 wks in 2026 · Proj {m['weeklyVorpAvg']:+.1f} vs {pos}{cutoff_n} repl"
+            valuations[g]["relativeDominance"] = {
+                **m,
+                "relativePosRank": rk,
+                "totalAtPos": denom_rk,
+                "topPct": top_pct,
+                "badgeText": badge,
+            }
+
+    if effective_dynasty:
+        thesis_summary = th.active_summary()
+    else:
+        raw_sum = th.active_summary()
+        if th.is_default():
+            thesis_summary = ["Redraft ROS (W14–W17 · Empirical VORP)"]
+        else:
+            # Strip Dynasty-only horizon/draft phrases if user switched into a Redraft league
+            cleaned = [s for s in raw_sum if "5y DCF" not in s and "Forever" not in s and "Win-Now" not in s]
+            thesis_summary = ["Redraft ROS (W14–W17)"] + cleaned
+
     result = {
         "players": valuations,
         "bySleeper": {v["sleeperId"]: v for v in valuations.values() if v.get("sleeperId")},
         "byName": {norm_name(v["name"]): v for v in valuations.values()},
         "marketIndex": market_idx,
         "scoring": sc.to_dict(),
-        "thesis": th.active_summary(),
+        "empiricalReplacement": dict(rep_map),
+        "starterCutoffs": dict(starter_cutoffs),
+        "thesis": thesis_summary,
         "shareToken": th.to_share_token(),
         "mode": "dynasty" if effective_dynasty else "redraft",
         "superflex": effective_sf,

@@ -575,6 +575,202 @@ class SynthesisValuationTests(unittest.TestCase):
         self.assertIn('data-glossary="equity_scale"', desk_html)
         self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", desk_html, re.IGNORECASE))
 
+    def test_empirical_weekly_vorp_and_redraft_clean_summary(self) -> None:
+        from razzle.glossary import GLOSSARY_TERMS
+
+        self.assertIn("weekly_vorp", GLOSSARY_TERMS)
+        self.assertIn("start_sit_audit", GLOSSARY_TERMS)
+        self.assertGreaterEqual(len(GLOSSARY_TERMS), 29)
+
+        bijan = self._by_name(self.base, "Bijan Robinson")
+        jj = self._by_name(self.base, "Justin Jefferson")
+        etn = self._by_name(self.base, "Travis Etienne")
+        for row in (bijan, jj, etn):
+            rd = row.get("relativeDominance") or {}
+            self.assertIn("weeklyVorpAvg", rd)
+            self.assertIn("empiricalRepPpg", rd)
+            self.assertTrue(rd.get("badgeText"))
+            self.assertEqual(row["mathBreakdown"]["dcfModel"]["replacementPpg"], rd["empiricalRepPpg"])
+        # Sanity calibration verified (Loop 1 audit fixes)
+        self.assertGreater(jj["intrinsicValue"], 4000)
+        self.assertGreater(etn["intrinsicValue"], 500)
+
+        # Redraft mode has zero Dynasty leakage and optionVal == 0
+        red_sc = compile_sleeper_scoring(
+            {
+                "name": "THE HIREMATH OPEN",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0, "pass_td": 4.0, "pass_int": -1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "K", "DEF", "BN"],
+            }
+        )
+        red_u = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc)
+        red_sum = " ".join(red_u.get("thesis") or [])
+        self.assertIn("Redraft", red_sum)
+        self.assertNotIn("5y DCF", red_sum)
+        bijan_r = self._by_name(red_u, "Bijan Robinson")
+        self.assertEqual(bijan_r["mathBreakdown"]["dcfModel"]["optionVal"], 0.0)
+
+    def test_per_session_intel_isolation_a_vs_b(self) -> None:
+        from razzle import intel as intel_mod
+
+        red_sc = compile_sleeper_scoring(
+            {
+                "name": "Redraft Isolation Test",
+                "total_rosters": 12,
+                "settings": {"type": 0, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX"],
+            }
+        )
+        bijan = self._by_name(self.base, "Bijan Robinson")
+        gid = bijan["gsisId"]
+        sid_a = "test_session_alpha_999"
+        sid_b = "test_session_beta_999"
+        try:
+            intel_mod.set_session_override(
+                sid_a, gsis_id=gid, status_override="Season-Ending IR", return_week_override=99, note="Private test"
+            )
+            intel_mod.ingest_session_intel(sid_a, gsis_id=gid, text="Private desk note: shut down for season")
+            ov_a = intel_mod.get_session_intel_overlay(sid_a)
+            ov_b = intel_mod.get_session_intel_overlay(sid_b)
+            self.assertIn(gid, ov_a)
+            self.assertNotIn(gid, ov_b)
+
+            val_a = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc, session_intel=ov_a)
+            val_b = compute_valuations(THESIS_PRESETS["baseline"], scoring=red_sc, session_intel=ov_b)
+            self.assertEqual(self._by_name(val_a, "Bijan Robinson")["intrinsicValue"], 0)
+            self.assertGreater(self._by_name(val_b, "Bijan Robinson")["intrinsicValue"], 5000)
+        finally:
+            intel_mod.clear_session_intel(sid_a)
+            intel_mod.clear_session_intel(sid_b)
+
+    def test_playoff_brackets_best_ball_first_downs_and_start_sit_audit(self) -> None:
+        from razzle.portfolio import build_weekly_matchup_audit
+
+        sc = compile_sleeper_scoring(
+            {
+                "name": "BestBall FD",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 8, "playoff_week_start": 15, "best_ball": 1},
+                "scoring_settings": {"rec": 1.0, "bonus_fd_rec": 0.5, "bonus_fd_rush": 0.5, "pass_fd": 0.25},
+                "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "SUPER_FLEX", "BN"],
+            }
+        )
+        self.assertTrue(sc.best_ball)
+        self.assertAlmostEqual(sc.bonus_fd_rec, 0.5)
+        self.assertAlmostEqual(sc.bonus_fd_rush, 0.5)
+        cutoffs = sc.positional_starter_cutoffs()
+        self.assertGreater(cutoffs["WR"], cutoffs["TE"])
+
+        # Live W15 playoff bracket simulation: eliminated team (roster 5) gets exact 0.0%
+        teams = [
+            {"roster_id": i, "wins": 10 - i, "ties": 0, "pf": 1600.0 - i * 40, "weeklyMu": 130.0, "weeklySd": 18.0}
+            for i in range(1, 9)
+        ]
+        bracket = [
+            {"r": 1, "m": 1, "t1": 1, "t2": 4, "w": 1},
+            {"r": 1, "m": 2, "t1": 2, "t2": 3, "w": None},
+            {"r": 2, "m": 3, "t1": 1, "t2": None, "t2_from": {"w": 2}, "w": None},
+        ]
+        odds = simulate_league_odds(
+            teams, remaining_matchups=[], playoff_teams=4, playoff_bracket=bracket, draws=300
+        )
+        self.assertEqual(odds[4]["titlePct"], 0.0)
+        self.assertEqual(odds[5]["titlePct"], 0.0)
+        self.assertGreater(odds[1]["titlePct"], 20.0)
+
+        # Start/Sit audit detects strong bench player sitting behind weaker starter
+        bijan = self._by_name(self.base, "Bijan Robinson")
+        pollard = self._by_name(self.base, "Tony Pollard")
+        sc_std = compile_sleeper_scoring(
+            {
+                "name": "Audit League",
+                "total_rosters": 12,
+                "settings": {"type": 2, "playoff_teams": 6, "playoff_week_start": 15},
+                "scoring_settings": {"rec": 1.0},
+                "roster_positions": ["RB", "BN"],
+            }
+        )
+        my_team = {
+            "roster_id": 1, "label": "My Team", "weeklyMu": bijan["thesisPpg"], "weeklySd": 12.0,
+            "playerIds": ["s_pollard", "s_bijan"],
+            "reserveIds": [],
+            "optStarters": [{"slot": "RB", "pos": "RB", "name": bijan["name"], "ppg": bijan["thesisPpg"], "sd": 8.0, "gsisId": bijan["gsisId"], "sleeperId": "s_bijan"}],
+            "assets": [
+                {"gsisId": bijan["gsisId"], "sleeperId": "s_bijan", "name": bijan["name"], "pos": "RB", "effPpg": bijan["thesisPpg"], "ppg": bijan["thesisPpg"], "sd": 8.0, "injury": "", "slotTag": "STARTER"},
+                {"gsisId": pollard["gsisId"], "sleeperId": "s_pollard", "name": pollard["name"], "pos": "RB", "effPpg": pollard["thesisPpg"], "ppg": pollard["thesisPpg"], "sd": 7.0, "injury": "", "slotTag": "BENCH"},
+            ],
+        }
+        opp_team = {"roster_id": 2, "label": "Rival", "weeklyMu": 18.0, "weeklySd": 12.0, "playerIds": [], "reserveIds": [], "optStarters": [], "assets": []}
+        s_idx = {
+            "s_bijan": {"name": bijan["name"], "position": "RB", "team": bijan["team"], "gsis_id": bijan["gsisId"]},
+            "s_pollard": {"name": pollard["name"], "position": "RB", "team": pollard["team"], "gsis_id": pollard["gsisId"]},
+        }
+        audit = build_weekly_matchup_audit(
+            my_team=my_team,
+            teams_enriched=[my_team, opp_team],
+            snapshot={"teams": []},
+            scoring=sc_std,
+            sleeper_index=s_idx,
+            val_universe=self.base,
+            league_id="unit_audit",
+            audit_week=14,
+            remaining_schedule=[[(1, 2)]],
+            matchups_override=[
+                {"roster_id": 1, "matchup_id": 1, "starters": ["s_pollard"], "points": 0.0},
+                {"roster_id": 2, "matchup_id": 1, "starters": [], "points": 0.0},
+            ],
+        )
+        self.assertGreater(audit["pointsLeftOnBench"], 3.0)
+        self.assertTrue(audit["swaps"])
+        self.assertEqual(audit["swaps"][0]["benchName"], "Bijan Robinson")
+
+    def test_live_math_war_room_trade_startsit_why_and_voice_law(self) -> None:
+        for q in (
+            "Trade Ja'Marr Chase + 2027 1st for Bijan Robinson",
+            "Start Bijan Robinson or Jahmyr Gibbs?",
+            "Why is Bijan Robinson valued where he is?",
+        ):
+            replies = answer_war_room(
+                q,
+                val_universe=self.base,
+                league_intel=None,
+                thesis_summary=THESIS_PRESETS["baseline"].active_summary(),
+            )
+            self.assertTrue(replies, f"Empty War Room reply for: {q}")
+            txt = " ".join(r["body"] for r in replies)
+            self.assertTrue(any(ch.isdigit() for ch in txt), f"Expected live numbers in reply for: {q}")
+            self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", txt, re.IGNORECASE))
+
+    def test_screener_player_vorp_exports_and_health_freshness(self) -> None:
+        import app
+        from razzle.stats_sync import get_stats_freshness
+
+        fresh = get_stats_freshness()
+        self.assertGreaterEqual(int(fresh["maxWeek"]), 13)
+        scr = app.screener_html(None, thesis=THESIS_PRESETS["baseline"])
+        self.assertIn("freshness-bar", scr)
+        self.assertIn("Compare →", scr)
+        self.assertNotIn("MacBook", scr)
+
+        bar = app.render_multi_league_bar(
+            [{"league_id": "111", "name": "League One"}, {"league_id": "222", "name": "League Two"}],
+            {"league_id": "111"},
+            return_to="/home",
+        )
+        self.assertIn("multi-league-bar", bar)
+        self.assertIn("League Two", bar)
+
+        sheet = app.page_player({"name": "Bijan Robinson"}, thesis=THESIS_PRESETS["baseline"], val_universe=self.base)
+        self.assertIn("vorp-badge", sheet)
+        self.assertIn("vorp-week-table", sheet)
+        self.assertIn("share-action-bar", sheet)
+        self.assertIn("Private to your session", sheet)
+        self.assertNotIn("MacBook", sheet)
+        self.assertIsNone(re.search(r"\b(AI|LLM|chatbot|artificial intelligence|powered by)\b", sheet, re.IGNORECASE))
+
 
 if __name__ == "__main__":
     unittest.main()

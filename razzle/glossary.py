@@ -114,8 +114,36 @@ _RAW_TERMS: list[dict[str, str]] = [
             "and the player's projected PPG."
         ),
         "example": (
-            "In 12-team 1QB, QB replacement sits near 16.4 PPG so a 19.0 PPG QB adds +2.6 PAR/gm. "
-            "In 12-team Superflex, QB replacement drops near 13.9 PPG so that same QB adds +5.1 PAR/gm."
+            "In 12-team 1QB, empirical QB14 replacement sits near 16.5 PPG so a 19.5 PPG QB adds +3.0 PAR/gm. "
+            "In 12-team Superflex, QB21 replacement drops near 11.7 PPG so that same QB adds +7.8 PAR/gm."
+        ),
+    },
+    {
+        "key": "weekly_vorp",
+        "title": "Relative Dominance (Weekly VORP)",
+        "short": "Week-by-week scoring edge above that exact week's positional replacement starter.",
+        "category": "valuation",
+        "plain": (
+            "Instead of comparing every week to a fixed guess, Weekly VORP measures how many points a player "
+            "beat that week's real positional cutoff by (for example, WR42 in a 12-team 3-WR league). "
+            "A 15-point game in a brutal low-scoring WR week earns far more credit than in a shootout week."
+        ),
+        "why": (
+            "Fantasy matchups are won week by week against the rest of your league. Weekly VORP and positional "
+            "Z-score reveal who actually gave you a real positional edge every Sunday — and anchor Razzle's "
+            "empirical replacement baseline directly to live 2026 NFL scoring."
+        ),
+        "formula": (
+            "Weekly_VORP_{i,w} = Pts_{i,w} − R_{pos,w} (where R_{pos,w} is the N_starters-th active scorer at pos in week w); "
+            "Weekly_Z_{i,w} = (Pts_{i,w} − μ_{pos,w}) / σ_{pos,w}; DCF uses empirical mean R̄_{pos}."
+        ),
+        "changes": (
+            "Real 2026 weekly NFL box scores scored under your league's exact rules (PPR, TEP, PPFD, Pass TD) "
+            "and your league's starting slot cutoffs (1QB vs Superflex, 2WR vs 3WR, FLEX count)."
+        ),
+        "example": (
+            "Scoring 16.5 PPG in a 2026 WR environment where WR42 averages 8.95 PPG generates +7.7 VORP/wk "
+            "(Top 5% WR), proving steady positional dominance even without 30-point spikes."
         ),
     },
     {
@@ -661,6 +689,33 @@ _RAW_TERMS: list[dict[str, str]] = [
             "boosting the #1 seed's championship odds by ~1–2 percentage points."
         ),
     },
+    {
+        "key": "start_sit_audit",
+        "title": "Matchup & Start/Sit Audit",
+        "short": "Compares your actual Sleeper starters against Razzle's optimal lineup for this week.",
+        "category": "league",
+        "plain": (
+            "Checks who you actually have slotted into your Sleeper starting lineup this week, compares "
+            "it against your highest-projected healthy bench options, and calculates your live matchup win "
+            "probability and League Median beat probability."
+        ),
+        "why": (
+            "Leaving an injured starter in your lineup or benching a +4 PPG flex upgrade quietly costs "
+            "playoff seeds. The Start/Sit Audit catches bench points and medical alerts before kickoff."
+        ),
+        "formula": (
+            "Points_Left_On_Bench = max(0, Optimal_Lineup_μ − Actual_Starters_μ); "
+            "Win_Prob = Φ((My_Proj − Opp_Proj) / √(My_σ² + Opp_σ²))"
+        ),
+        "changes": (
+            "Your live Sleeper starting lineup submission, opponent's active lineup, live mid-week banked "
+            "points, injury designations, and your active thesis PPG projections."
+        ),
+        "example": (
+            "If starter Blake Corum (8.2 PPG) sits in FLEX while healthy bench RB Travis Etienne projects "
+            "11.7 PPG, the audit immediately flags a +3.5 PPG swap and updates your weekly win odds."
+        ),
+    },
     # ------------------------------------------------------------------
     # Category 4: Player Film & Usage
     # ------------------------------------------------------------------
@@ -732,7 +787,7 @@ _RAW_TERMS: list[dict[str, str]] = [
         "formula": (
             "Pre-peak (age ≤ peak): gentle rise capped at 1.06; "
             "Post-peak (diff = age − peak > 0): max(0.16, e^(−post_decay × diff^1.65)). "
-            "Baseline peaks/decays: QB (28, 0.012), RB (24, 0.058), WR (26, 0.028), TE (27, 0.024)."
+            "Baseline peaks/decays: QB (28, 0.012), RB (24.5, 0.048), WR (27, 0.020), TE (27, 0.022)."
         ),
         "changes": (
             "Player's current age, position, and (for RBs) your RB Shelf-Life gut lever."

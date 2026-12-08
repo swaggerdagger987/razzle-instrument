@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.request
 from typing import Any
 
@@ -84,7 +85,13 @@ def player_desk_notes(
             }
         )
 
-    # 2. Hawkeye — Scout / Usage & Efficiency
+    # 2. Hawkeye — Scout / Usage, Efficiency & Weekly VORP
+    rd = val.get("relativeDominance") or {}
+    vorp_txt = (
+        f" Relative Dominance: {rd['badgeText']} (avg weekly z {rd.get('avgWeeklyZ', 0.0):+.2f})."
+        if rd.get("badgeText")
+        else ""
+    )
     notes.append(
         {
             **STAFF_ROSTER["hawkeye"],
@@ -92,7 +99,7 @@ def player_desk_notes(
             "body": (
                 f"P{radar.get('volume', 50)} {pos} opportunity, P{radar.get('efficiency', 50)} efficiency, "
                 f"and {lev.get('teamSharePct', 0):.1f}% of {val.get('team') or 'team'} skill scoring "
-                f"(Empirical Leverage {lev.get('score', 50)} · {lev.get('tier', 'Core')})."
+                f"(Empirical Leverage {lev.get('score', 50)} · {lev.get('tier', 'Core')}).{vorp_txt}"
             ),
         }
     )
@@ -304,18 +311,449 @@ def build_war_room_briefing(
     return messages
 
 
-def _find_mentioned_players(question: str, val_universe: dict[str, Any]) -> list[dict[str, Any]]:
-    q = question.lower()
-    hits = []
-    for v in (val_universe.get("players") or {}).values():
-        nm = (v.get("name") or "").lower()
-        if not nm or len(nm) < 4:
+_PLAYER_ALIASES = {
+    "jsn": "jaxon smith-njigba",
+    "cmc": "christian mccaffrey",
+    "arsb": "amon-ra st. brown",
+    "jj": "justin jefferson",
+    "jjettas": "justin jefferson",
+    "jt": "jonathan taylor",
+    "cd": "ceedee lamb",
+    "ceedee": "ceedee lamb",
+    "bijan": "bijan robinson",
+    "gibbs": "jahmyr gibbs",
+    "puka": "puka nacua",
+    "jamarr": "ja'marr chase",
+    "ja'marr": "ja'marr chase",
+    "etienne": "travis etienne",
+}
+
+_PICK_RE = re.compile(
+    r"\b(?:(?P<tier>early|mid|late)\s+)?(?:(?P<yr>202[6-9]|2030)\s+)?(?:rd\.?\s*|round\s+)?(?P<rnd>[1-4])(?:st|nd|rd|th)?(?:\s+(?:round\s+)?pick)?\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_picks_from_text(text: str) -> list[str]:
+    """Extract canonical PICK:YYYY:R:Tier tokens from natural language like '2027 1st' or 'early 2028 2nd'."""
+    picks: list[str] = []
+    # Require either a year, an ordinal suffix (1st/2nd/3rd/4th), 'rd'/'round', or 'pick' so stray numbers don't match
+    pat = re.compile(
+        r"\b(?:(?P<tier>early|mid|late)\s+)?"
+        r"(?:(?P<yr>202[6-9]|2030)\s+)?"
+        r"(?:(?:rd\.?|round)\s*(?P<rnd_a>[1-4])|(?P<rnd_b>[1-4])(?:st|nd|rd|th))"
+        r"(?:\s+(?:round\s+)?pick)?\b",
+        re.IGNORECASE,
+    )
+    for m in pat.finditer(text or ""):
+        rnd = int(m.group("rnd_a") or m.group("rnd_b") or 1)
+        yr = m.group("yr") or "2027"
+        tier_raw = (m.group("tier") or "Mid").strip().capitalize()
+        tier = tier_raw if tier_raw in ("Early", "Mid", "Late") else "Mid"
+        picks.append(f"PICK:{yr}:{rnd}:{tier}")
+    return picks
+
+
+def _find_mentioned_players(question: str, val_universe: dict[str, Any], *, limit: int = 6) -> list[dict[str, Any]]:
+    """Find players referenced by full name, nickname, or unique last name, preserving mention order."""
+    q_low = (question or "").lower()
+    q_padded = re.sub(r"[^a-z0-9'\-\.\s]", " ", q_low)
+    q_padded = " " + re.sub(r"\s+", " ", q_padded).strip() + " "
+
+    players = list((val_universe.get("players") or {}).values())
+    by_exact_lower = {(p.get("name") or "").lower(): p for p in players if p.get("name")}
+
+    matched: list[tuple[int, int, dict[str, Any]]] = []
+    seen_gsis: set[str] = set()
+    used_spans: list[tuple[int, int]] = []
+
+    def _overlaps(s: int, e: int) -> bool:
+        return any(not (e <= us or s >= ue) for us, ue in used_spans)
+
+    # 1. Exact full-name matches (longest names first, highest value tiebreak)
+    for p in sorted(players, key=lambda x: (-len(x.get("name") or ""), -x["intrinsicValue"])):
+        nm = (p.get("name") or "").lower()
+        if len(nm) < 4:
             continue
-        last = nm.split()[-1]
-        if nm in q or (len(last) >= 5 and f" {last}" in f" {q} "):
-            hits.append(v)
-    hits.sort(key=lambda x: -x["intrinsicValue"])
-    return hits[:4]
+        idx = q_padded.find(f" {nm} ")
+        if idx >= 0 and not _overlaps(idx, idx + len(nm) + 2):
+            seen_gsis.add(p["gsisId"])
+            used_spans.append((idx, idx + len(nm) + 2))
+            matched.append((idx, -p["intrinsicValue"], p))
+
+    # 2. Alias / nickname matches
+    for alias, canon in _PLAYER_ALIASES.items():
+        p = by_exact_lower.get(canon)
+        if not p or p["gsisId"] in seen_gsis:
+            continue
+        idx = q_padded.find(f" {alias} ")
+        if idx >= 0 and not _overlaps(idx, idx + len(alias) + 2):
+            seen_gsis.add(p["gsisId"])
+            used_spans.append((idx, idx + len(alias) + 2))
+            matched.append((idx, -p["intrinsicValue"], p))
+
+    # 3. Last-name matches (len >= 5, pick highest intrinsic value player per last name)
+    for p in sorted(players, key=lambda x: -x["intrinsicValue"]):
+        if p["gsisId"] in seen_gsis:
+            continue
+        nm = (p.get("name") or "").lower()
+        parts = nm.split()
+        if len(parts) < 2:
+            continue
+        last = parts[-1]
+        if last in ("jr.", "jr", "sr.", "sr", "ii", "iii", "iv") and len(parts) >= 3:
+            last = parts[-2]
+        if len(last) < 5:
+            continue
+        idx = q_padded.find(f" {last} ")
+        if idx >= 0 and not _overlaps(idx, idx + len(last) + 2):
+            seen_gsis.add(p["gsisId"])
+            used_spans.append((idx, idx + len(last) + 2))
+            matched.append((idx, -p["intrinsicValue"], p))
+
+    matched.sort(key=lambda t: (t[0], t[1]))
+    return [p for _, _, p in matched[:limit]]
+
+
+def _parse_trade_sides(
+    question: str,
+    val_universe: dict[str, Any],
+) -> tuple[list[str], list[str]] | None:
+    """Split a natural-language trade query into (side_a_keys, side_b_keys) for players + draft picks."""
+    split_pat = re.compile(r"\s+(?:for|⇄|<->|->|=>|versus)\s+|⇄", re.IGNORECASE)
+    parts = split_pat.split(question or "", maxsplit=1)
+    if len(parts) != 2:
+        return None
+    left_txt, right_txt = parts[0], parts[1]
+    left_players = _find_mentioned_players(left_txt, val_universe, limit=4)
+    right_players = _find_mentioned_players(right_txt, val_universe, limit=4)
+    left_picks = _extract_picks_from_text(left_txt)
+    right_picks = _extract_picks_from_text(right_txt)
+    side_a = [p["gsisId"] for p in left_players] + left_picks
+    side_b = [p["gsisId"] for p in right_players] + right_picks
+    if not side_a or not side_b:
+        return None
+    return side_a, side_b
+
+
+def _answer_live_trade(
+    side_a_keys: list[str],
+    side_b_keys: list[str],
+    val_universe: dict[str, Any],
+    league_intel: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Run live 4-pillar trade math + real league Monte Carlo simulation when rosters match."""
+    from razzle.portfolio import evaluate_trade_sandbox, simulate_league_moves
+
+    team_a_rid: int | None = None
+    team_b_rid: int | None = None
+    sim_res: dict[str, Any] | None = None
+
+    if league_intel and league_intel.get("teams"):
+        owner_by_gsis: dict[str, int] = {}
+        for t in league_intel["teams"]:
+            for a in t.get("assets") or []:
+                if a.get("gsisId"):
+                    owner_by_gsis[a["gsisId"]] = int(t["roster_id"])
+        for k in side_a_keys:
+            if not k.startswith("PICK:") and k in owner_by_gsis:
+                team_a_rid = owner_by_gsis[k]
+                break
+        for k in side_b_keys:
+            if not k.startswith("PICK:") and k in owner_by_gsis:
+                team_b_rid = owner_by_gsis[k]
+                break
+        if team_a_rid is None and league_intel.get("mine"):
+            my_rid = int(league_intel["mine"]["roster_id"])
+            if team_b_rid != my_rid:
+                team_a_rid = my_rid
+
+        if team_a_rid and team_b_rid and team_a_rid != team_b_rid:
+            moves: list[dict[str, Any]] = []
+            players_map = val_universe.get("players") or {}
+            for k in side_a_keys:
+                if k.startswith("PICK:"):
+                    ps = k.split(":")
+                    moves.append({"kind": "pick", "season": ps[1], "round": int(ps[2]), "label": f"{ps[1]} Rd {ps[2]}", "fromRid": team_a_rid, "toRid": team_b_rid})
+                elif k in players_map:
+                    v = players_map[k]
+                    moves.append({"kind": "player", "gsisId": k, "sleeperId": v.get("sleeperId") or "", "name": v["name"], "fromRid": team_a_rid, "toRid": team_b_rid})
+            for k in side_b_keys:
+                if k.startswith("PICK:"):
+                    ps = k.split(":")
+                    moves.append({"kind": "pick", "season": ps[1], "round": int(ps[2]), "label": f"{ps[1]} Rd {ps[2]}", "fromRid": team_b_rid, "toRid": team_a_rid})
+                elif k in players_map:
+                    v = players_map[k]
+                    moves.append({"kind": "player", "gsisId": k, "sleeperId": v.get("sleeperId") or "", "name": v["name"], "fromRid": team_b_rid, "toRid": team_a_rid})
+            if moves:
+                try:
+                    sim_res = simulate_league_moves(league_intel, moves, val_universe, None, draws=600)
+                except Exception:
+                    sim_res = None
+
+    ev = evaluate_trade_sandbox(
+        side_a_keys=side_a_keys,
+        side_b_keys=side_b_keys,
+        val_universe=val_universe,
+        league_intel=league_intel if sim_res is None else None,
+        team_a_rid=team_a_rid,
+        team_b_rid=team_b_rid,
+    )
+    a_lbl = " + ".join(x["name"] for x in ev["sideA"])
+    b_lbl = " + ".join(x["name"] for x in ev["sideB"])
+    d_inc = ev["deltaIncome"]
+    d_mkt = ev["deltaPrecedent"]
+    d_cmp = ev["deltaComps"]
+    d_cst = ev["deltaCost"]
+
+    replies: list[dict[str, Any]] = [
+        {
+            "staff": "Octo 🐙 · Quant",
+            "tone": "octo",
+            "urgent": False,
+            "body": (
+                f"Live 4-Pillar Trade Math — Send ({a_lbl}) vs Receive ({b_lbl}): "
+                f"Income DCF {ev['totalsA']['income']:,} vs {ev['totalsB']['income']:,} ({d_inc:+,}) · "
+                f"Market {ev['totalsA']['precedent']:,} vs {ev['totalsB']['precedent']:,} ({d_mkt:+,}) · "
+                f"Peer Comps {d_cmp:+,} · Draft Cost {d_cst:+,}."
+            ),
+        }
+    ]
+
+    odds_note = ""
+    if sim_res:
+        by_rid = {int(t["roster_id"]): t for t in sim_res.get("teams") or []}
+        ta = by_rid.get(team_a_rid or -1)
+        tb = by_rid.get(team_b_rid or -1)
+        bits = []
+        for t in (ta, tb):
+            if not t:
+                continue
+            st_diff = ""
+            if t.get("addedStarters"):
+                st_diff = f" (starts {', '.join(t['addedStarters'][:2])})"
+            bits.append(
+                f"{t['label']}: Title {t['beforeTitle']:.1f}% → {t['afterTitle']:.1f}% ({t['deltaTitle']:+.1f} pp), "
+                f"Playoffs {t['beforePlayoff']:.1f}% → {t['afterPlayoff']:.1f}% ({t['deltaPlayoff']:+.1f} pp), "
+                f"Lineup {t['deltaMu']:+.1f} PPG{st_diff}"
+            )
+        if bits:
+            odds_note = " | ".join(bits)
+            replies.append(
+                {
+                    "staff": "Bones 🦴 · Diplomat",
+                    "tone": "bones",
+                    "urgent": False,
+                    "body": f"Live League Monte Carlo impact: {odds_note}.",
+                }
+            )
+    else:
+        arb = d_inc - d_mkt
+        if abs(arb) >= 500:
+            bones_txt = (
+                f"Arbitrage spread: Receiving side beats Market by {arb:+,} in your DCF — strong value capture."
+                if arb > 0
+                else f"Market premium check: Street prices Receiving side {abs(arb):,} higher than your DCF; ask for a pick sweetener."
+            )
+        else:
+            bones_txt = "Your DCF and live consensus market trades agree closely on this package."
+        replies.append({"staff": "Bones 🦴 · Diplomat", "tone": "bones", "urgent": False, "body": bones_txt})
+
+    injured = [x for x in (ev["sideA"] + ev["sideB"]) if x.get("injury")]
+    if injured:
+        replies.append(
+            {
+                "staff": "Dr. Dolphin 🐬 · Medical",
+                "tone": "dolphin",
+                "urgent": True,
+                "body": "Medical flags inside this trade: " + ", ".join(f"{x['name']} ({x['injury']})" for x in injured) + ".",
+            }
+        )
+
+    verdict_side = f"Receive ({b_lbl})" if d_inc >= 0 else f"Keep ({a_lbl})"
+    replies.append(
+        {
+            "staff": "Razzle 🐯 · Chief of Staff",
+            "tone": "razzle",
+            "urgent": False,
+            "body": (
+                f"Verdict: {verdict_side} wins intrinsic DCF by {abs(d_inc):,} points"
+                + (f" ({d_mkt:+,} vs market)." if d_mkt else ".")
+                + " Stage this exact package in League Lab to test multi-team ripples and copy a Reddit table."
+            ),
+        }
+    )
+    return replies
+
+
+def _answer_start_sit(
+    players: list[dict[str, Any]],
+    league_intel: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Run live Start/Sit decision math using Projected PPG, Weekly VORP, Weekly σ, Median rule, and injury availability."""
+    is_median = bool(league_intel and league_intel["scoring"].league_average_match)
+
+    scored: list[tuple[float, dict[str, Any], float, float, str]] = []
+    for p in players[:4]:
+        intel = p.get("intel") or {}
+        avail = float(intel.get("rosAvailabilityRatio", 1.0))
+        st = str(intel.get("status") or p.get("injury") or "Active")
+        eff_ppg = round(float(p["thesisPpg"]) * (0.0 if avail <= 0.05 else avail), 1)
+        rd = p.get("relativeDominance") or {}
+        vorp = float(rd.get("weeklyVorpAvg") or 0.0)
+        sd = float(p.get("weeklySd") or 6.0)
+        # Floor weight matters extra in dual-win League Median formats
+        floor_pen = (0.14 * sd) if is_median else (0.04 * sd)
+        rank_score = -999.0 if avail <= 0.05 else (eff_ppg + 0.16 * vorp - floor_pen)
+        scored.append((rank_score, p, eff_ppg, vorp, st))
+
+    scored.sort(key=lambda x: -x[0])
+    winner = scored[0]
+    runner = scored[1]
+    w_p, r_p = winner[1], runner[1]
+    ppg_gap = round(winner[2] - runner[2], 1)
+    vorp_gap = round(winner[3] - runner[3], 1)
+
+    lines = []
+    for _, p, eppg, vorp, st in scored:
+        rd = p.get("relativeDominance") or {}
+        st_tag = f" · {st}" if st and st != "Active" else ""
+        lines.append(
+            f"{p['name']} ({p['pos']}): {eppg:.1f} ± {p['weeklySd']:.1f} PPG · "
+            f"{vorp:+.1f} VORP/wk ({rd.get('positiveVorpRate', 0):.0f}% starter wks{st_tag})"
+        )
+
+    med_txt = " League Median dual-win scoring puts extra weight on avoiding bottom-half floor duds." if is_median else ""
+    replies = [
+        {
+            "staff": "Octo 🐙 · Quant",
+            "tone": "octo",
+            "urgent": False,
+            "body": "Start/Sit live numbers — " + " | ".join(lines) + ".",
+        },
+        {
+            "staff": "Dr. Dolphin 🐬 · Medical",
+            "tone": "dolphin",
+            "urgent": any(s[4] not in ("", "Active") for s in scored),
+            "body": (
+                f"Availability & volatility check: {w_p['name']} ({winner[4]}, ±{w_p['weeklySd']:.1f} σ) vs "
+                f"{r_p['name']} ({runner[4]}, ±{r_p['weeklySd']:.1f} σ).{med_txt}"
+            ),
+        },
+        {
+            "staff": "Razzle 🐯 · Chief of Staff",
+            "tone": "razzle",
+            "urgent": False,
+            "body": (
+                f"Start {w_p['name']} over {r_p['name']}. "
+                f"{w_p['name']} carries a {ppg_gap:+.1f} effective PPG edge and {vorp_gap:+.1f} Weekly VORP advantage"
+                + (f" ({runner[4]} flag on {r_p['name']})." if runner[4] not in ("", "Active") else ".")
+            ),
+        },
+    ]
+    return replies
+
+
+def _answer_why_valuation(p: dict[str, Any]) -> list[dict[str, Any]]:
+    """Explain exact valuation math directly from val['mathBreakdown'], relativeDominance, and valuationBridge."""
+    mb = p.get("mathBreakdown") or {}
+    ps = mb.get("ppgSteps") or {}
+    dm = mb.get("dcfModel") or {}
+    rd = p.get("relativeDominance") or {}
+    br = p.get("valuationBridge") or {}
+    pl = p.get("pillars") or {}
+
+    s26 = ps.get("season26") or {}
+    s25 = ps.get("season25") or {}
+    s24 = ps.get("season24") or {}
+    wt_parts = []
+    if s26.get("ppg") is not None and s26.get("weight"):
+        wt_parts.append(f"2026 {s26['ppg']:.1f} PPG ({s26['weight']*100:.0f}% wt)")
+    if s25.get("ppg") is not None and s25.get("weight"):
+        wt_parts.append(f"2025 {s25['ppg']:.1f} ({s25['weight']*100:.0f}%)")
+    if s24.get("ppg") is not None and s24.get("weight"):
+        wt_parts.append(f"2024 {s24['ppg']:.1f} ({s24['weight']*100:.0f}%)")
+    recipe = " + ".join(wt_parts) if wt_parts else f"Draft-capital fallback ({ps.get('basePpg', p['thesisPpg']):.1f} PPG)"
+    adj_txt = f" ({ps['adjSummary']})" if ps.get("adjSummary") else ""
+
+    mode_str = (
+        f"{dm.get('horizonYears', 5)}y Dynasty DCF @ {int(round(float(dm.get('discountRate', 0.15))*100))}% discount"
+        if dm.get("effectiveDynasty", True)
+        else f"Redraft ROS ({dm.get('rosExpectedGames', 4.0):.1f}/{dm.get('rosGamesTotal', 4)} expected games)"
+    )
+    opt_txt = f" + {dm['optionVal']:.0f} youth draft option" if float(dm.get("optionVal") or 0) > 0 else ""
+
+    return [
+        {
+            "staff": "Octo 🐙 · Quant",
+            "tone": "octo",
+            "urgent": False,
+            "body": (
+                f"Why {p['name']} is priced at {p['intrinsicValue']:,} DCF ({p['pos']}{p.get('intrinsicPosRank', '?')} · "
+                f"{mode_str}): PPG recipe blends {recipe} → {ps.get('finalPpg', p['thesisPpg']):.1f} DCF PPG{adj_txt} "
+                f"above {dm.get('replacementPpg', 0):.1f} empirical {p['pos']}{dm.get('starterCutoff', '')} replacement = "
+                f"{dm.get('pvTotal', 0):.1f} PV(PAR){opt_txt}. "
+                f"Valuation Bridge: {br.get('healthyBase', 0):,} base {br.get('gutDelta', 0):+,} gut "
+                f"{br.get('availabilityDelta', 0):+,} avail {br.get('newsDelta', 0):+,} news = {br.get('finalIntrinsic', p['intrinsicValue']):,}."
+            ),
+        },
+        {
+            "staff": "Hawkeye 🎯 · Scout",
+            "tone": "hawk",
+            "urgent": False,
+            "body": (
+                f"Relative Dominance: {rd.get('badgeText') or 'No 2026 weeks logged'} "
+                f"(avg weekly z {rd.get('avgWeeklyZ', 0.0):+.2f}). "
+                f"Market sits at {(pl.get('precedent') or {}).get('mid') or 'unpriced'} "
+                f"({p.get('mispricingPct') or 0:+.1f}% edge)."
+            ),
+        },
+    ]
+
+
+def _answer_weekly_audit(league_intel: dict[str, Any]) -> list[dict[str, Any]]:
+    """Surface This Week's Matchup & Start/Sit Audit directly inside War Room."""
+    wa = league_intel.get("weeklyAudit")
+    if not wa:
+        return []
+    live_tag = f"Live banked {wa['myActualPts']:.1f} vs {wa['oppActualPts']:.1f}; " if wa.get("isLive") else ""
+    med_bit = f" · Median-beat {wa['medianBeatPct']:.1f}% (med {wa.get('leagueMedianProj', 0):.1f})" if wa.get("leagueAverageMatch") else ""
+    replies: list[dict[str, Any]] = [
+        {
+            "staff": "Razzle 🐯 · Chief of Staff",
+            "tone": "razzle",
+            "urgent": bool(wa.get("swaps")),
+            "body": (
+                f"Week {wa['week']} Matchup vs {wa['opponentLabel']}: {live_tag}"
+                f"Active lineup projects {wa['myEffectiveProj']:.1f} vs {wa['oppProj']:.1f} "
+                f"(Win prob {wa['winProbPct']:.1f}%{med_bit}). "
+                f"Optimal lineup sits at {wa['myOptimalProj']:.1f} ({wa['pointsLeftOnBench']:.1f} PPG on bench)."
+            ),
+        }
+    ]
+    if wa.get("swaps"):
+        swap_lines = " · ".join(
+            f"Start {s['benchName']} ({s['benchPpg']:.1f}) over {s['starterName']} ({s['starterPpg']:.1f}, +{s['gainPpg']:.1f} PPG)"
+            for s in wa["swaps"][:4]
+        )
+        replies.append(
+            {
+                "staff": "Hawkeye 🎯 · Scout",
+                "tone": "hawk",
+                "urgent": True,
+                "body": f"Recommended Start/Sit upgrades: {swap_lines}.",
+            }
+        )
+    else:
+        replies.append(
+            {
+                "staff": "Hawkeye 🎯 · Scout",
+                "tone": "hawk",
+                "urgent": False,
+                "body": "No bench upgrades found — your current Sleeper starters already match Razzle's Optimal Lineup.",
+            }
+        )
+    return replies
 
 
 def answer_war_room(
@@ -405,27 +843,48 @@ def answer_war_room(
         except Exception:
             pass  # fall back cleanly to deterministic desk synthesis
 
-    # Deterministic 6-staff routing & cross-triggers (zero API keys required!)
+    # Deterministic 6-staff live-math routing & cross-triggers (zero API keys required!)
     replies: list[dict[str, Any]] = []
     ask_injury = any(k in q_low for k in ("injur", "health", "hurt", "out", "ir", "questionable", "risk", "medical"))
-    ask_trade = any(k in q_low for k in ("trade", "target", "buy", "sell", "offer", "desperate", "pressure", "pick", "deal", "manager"))
+    ask_trade = any(k in q_low for k in ("trade", "target", "buy", "sell", "offer", "desperate", "pressure", "pick", "deal", "manager", "give", "send", "⇄"))
+    ask_start_sit = any(k in q_low for k in ("start", "sit", "bench", "flex", "play ", "who should i start"))
+    ask_why_math = any(k in q_low for k in ("why", "how ", "math", "formula", "worth", "valued", "explain", "breakdown", "vorp", "low", "high"))
+    ask_matchup = any(k in q_low for k in ("matchup", "this week", "lineup", "opponent", "start/sit", "start-sit", "audit my lineup"))
     ask_audit = any(k in q_low for k in ("audit", "portfolio", "roster", "odds", "title", "championship", "standings", "team"))
     ask_history = any(k in q_low for k in ("history", "career", "age", "draft", "comp", "past", "precedent"))
 
-    # Case 1: Specific player(s) mentioned (e.g., "Compare Bijan vs Gibbs" or "Value Ja'Marr Chase")
+    # Case 0A: Explicit multi-asset trade question ("Trade A + 2027 1st for B")
+    if ask_trade or " for " in f" {q_low} " or "⇄" in question:
+        parsed_sides = _parse_trade_sides(question, val_universe)
+        if parsed_sides:
+            return _answer_live_trade(parsed_sides[0], parsed_sides[1], val_universe, league_intel)
+
+    # Case 0B: Explicit Start/Sit question with 2+ players ("Start Bijan or Etienne?")
+    if ask_start_sit and len(mentioned) >= 2:
+        return _answer_start_sit(mentioned, league_intel)
+
+    # Case 0C: Weekly Matchup & Start/Sit Audit question for connected league
+    if ask_matchup and not mentioned and league_intel and league_intel.get("weeklyAudit"):
+        return _answer_weekly_audit(league_intel)
+
+    # Case 1: Specific player(s) mentioned (e.g., "Compare Bijan vs Gibbs", "Why is Justin Jefferson valued at X?")
     if mentioned:
+        if len(mentioned) == 1 and ask_why_math:
+            return _answer_why_valuation(mentioned[0])
         if len(mentioned) >= 2:
             a, b = mentioned[0], mentioned[1]
             diff = a["intrinsicValue"] - b["intrinsicValue"]
             mkt_diff = (a.get("marketValue") or 0) - (b.get("marketValue") or 0)
+            rd_a = a.get("relativeDominance") or {}
+            rd_b = b.get("relativeDominance") or {}
             replies.append(
                 {
                     "staff": "Octo 🐙 · Quant",
                     "tone": "octo",
                     "urgent": False,
                     "body": (
-                        f"{a['name']} ({a['intrinsicValue']:,} DCF · {a.get('marketValue') or 0:,} Mkt · {a['thesisPpg']:.1f} PPG) "
-                        f"vs {b['name']} ({b['intrinsicValue']:,} DCF · {b.get('marketValue') or 0:,} Mkt · {b['thesisPpg']:.1f} PPG). "
+                        f"{a['name']} ({a['intrinsicValue']:,} DCF · {a.get('marketValue') or 0:,} Mkt · {a['thesisPpg']:.1f} PPG · {rd_a.get('weeklyVorpAvg', 0):+.1f} VORP/wk) "
+                        f"vs {b['name']} ({b['intrinsicValue']:,} DCF · {b.get('marketValue') or 0:,} Mkt · {b['thesisPpg']:.1f} PPG · {rd_b.get('weeklyVorpAvg', 0):+.1f} VORP/wk). "
                         f"Your DCF spread is {diff:+,}; precedent market spread is {mkt_diff:+,}."
                     ),
                 }
@@ -447,13 +906,15 @@ def answer_war_room(
                     "staff": "Razzle 🐯 · Chief of Staff",
                     "tone": "razzle",
                     "urgent": False,
-                    "body": f"Expected-value edge points to {lead['name']} by {abs(diff):,} under your active thesis. Pull them up side-by-side in the Comparison Lab for the full spider + Football Field card.",
+                    "body": f"Expected-value edge points to {lead['name']} by {abs(diff):,} under your active thesis. Pull them up side-by-side in Compare for the full spider + Football Field card.",
                 }
             )
             return replies
         else:
             p = mentioned[0]
             pl = p["pillars"]
+            rd = p.get("relativeDominance") or {}
+            vorp_bit = f" · {rd['badgeText']}" if rd.get("badgeText") else ""
             replies.append(
                 {
                     "staff": "Octo 🐙 · Quant",
@@ -473,19 +934,20 @@ def answer_war_room(
                     "tone": "hawk",
                     "urgent": False,
                     "body": (
-                        f"Accounting profile: {p['thesisPpg']:.1f} ± {p['weeklySd']:.1f} PPG, "
+                        f"Accounting profile: {p['thesisPpg']:.1f} ± {p['weeklySd']:.1f} PPG{vorp_bit}, "
                         f"P{p['radar']['volume']} opportunity, P{p['radar']['efficiency']} efficiency, "
                         f"Empirical Leverage {p['leverage']['score']} ({p['leverage']['tier']})."
                     ),
                 }
             )
             if ask_injury:
+                br = p.get("valuationBridge") or {}
                 replies.append(
                     {
                         "staff": "Dr. Dolphin 🐬 · Medical",
                         "tone": "dolphin",
-                        "urgent": False,
-                        "body": f"Consistency sits at P{p['radar']['consistency']} with ±{p['weeklySd']:.1f} weekly volatility. Check the tear sheet for live Sleeper wire updates.",
+                        "urgent": br.get("status", "Active") != "Active",
+                        "body": f"Status: {br.get('returnLabel', 'Active · 4/4 ROS games')}. Consistency sits at P{p['radar']['consistency']} with ±{p['weeklySd']:.1f} weekly volatility.",
                     }
                 )
             return replies

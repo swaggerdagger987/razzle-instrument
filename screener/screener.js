@@ -1,19 +1,20 @@
 /* Screener. Season files live under screener/data/nfl and screener/data/college. */
 
-const ENGINE_COLS = [
-  { key: "engDcf", label: "DCF Eq", digits: 0 },
-  { key: "engMkt", label: "Market", digits: 0 },
-  { key: "engEdge", label: "Edge %", digits: 1, signed: true },
-  { key: "engComps", label: "Comps", digits: 0 },
-  { key: "engCost", label: "Cost", digits: 0 },
-  { key: "engProj", label: "Proj", digits: 1 },
-  { key: "engSd", label: "σ", digits: 1, keepCase: true },
-  { key: "engLev", label: "Lev", digits: 0 },
+const OWNER_COL = { key: "engOwner", label: "Owner", isOwner: true };
+
+const ENGINE_COLS_LEAN = [
+  { key: "engDcf", label: "DCF Eq", digits: 0, tip: "dcf" },
+  { key: "engVorp", label: "VORP/wk", digits: 1, signed: true, isVorp: true, tip: "weekly_vorp" },
+  { key: "engMkt", label: "Market", digits: 0, tip: "market" },
+  { key: "engEdge", label: "Edge %", digits: 1, signed: true, tip: "market_edge" },
+  { key: "engProj", label: "Proj", digits: 1, tip: "par" },
+  { key: "engSd", label: "σ", digits: 1, keepCase: true, tip: "weekly_sd" },
 ];
 
-const VAL_SUMMARY_NFL = [
-  { key: "ppr", label: "PPR", digits: 1 },
-  { key: "ppg", label: "PPG", digits: 1 },
+const ENGINE_COLS_EXTRA = [
+  { key: "engComps", label: "Comps", digits: 0, tip: "comps" },
+  { key: "engCost", label: "Cost", digits: 0, tip: "cost" },
+  { key: "engLev", label: "Lev", digits: 0, tip: "leverage_score" },
 ];
 
 const NFL_COLS = [
@@ -80,20 +81,26 @@ function cols() {
   const hasEng = state.season === 2026 && cache.engine;
   if (!hasEng) return NFL_COLS;
   if (state.viewMode === "accounting") return NFL_COLS;
-  if (state.viewMode === "full") return ENGINE_COLS.concat(NFL_COLS);
-  return ENGINE_COLS.concat(VAL_SUMMARY_NFL);
+  const leagueConnected = Boolean(cache.engine && cache.engine.leagueConnected);
+  const baseVal = leagueConnected
+    ? [ENGINE_COLS_LEAN[0], ENGINE_COLS_LEAN[1], OWNER_COL].concat(ENGINE_COLS_LEAN.slice(2))
+    : ENGINE_COLS_LEAN;
+  if (state.viewMode === "full") return baseVal.concat(ENGINE_COLS_EXTRA, NFL_COLS);
+  return baseVal;
 }
 
 function mergeEngine(players) {
   const eng = cache.engine;
   if (!eng || !eng.players) return players;
   const map = eng.players;
+  const leagueConnected = Boolean(eng.leagueConnected);
   return players.map((player) => {
     const row = map[player.gsisId];
     if (!row) return player;
     return {
       ...player,
       engDcf: row.intrinsicValue ?? null,
+      engVorp: row.weeklyVorpAvg ?? null,
       engMkt: row.marketValue ?? null,
       engEdge: row.mispricingPct ?? null,
       engComps: row.compsValue ?? null,
@@ -101,6 +108,8 @@ function mergeEngine(players) {
       engProj: row.thesisPpg ?? row.proj,
       engSd: row.weeklySd ?? row.sd,
       engLev: row.leverageScore ?? null,
+      engOwner: leagueConnected ? (row.ownerLabel || "FA") : "",
+      engOwnerIsMine: Boolean(row.ownerIsMine),
     };
   });
 }
@@ -252,13 +261,24 @@ function renderHead() {
     th.className = (on ? "sorted" : "") + (col.keepCase ? " keep-case" : "");
     th.setAttribute("aria-sort", on ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
     const mark = on ? (state.sortDir === "asc" ? " ▲" : " ▼") : "";
-    th.textContent = col.label + mark;
-    th.addEventListener("click", () => {
+    th.appendChild(document.createTextNode(col.label + mark));
+    if (col.tip) {
+      const tipBtn = document.createElement("button");
+      tipBtn.type = "button";
+      tipBtn.className = "gl-tip-btn";
+      tipBtn.setAttribute("data-glossary", col.tip);
+      tipBtn.setAttribute("aria-label", "Explain " + col.label);
+      tipBtn.textContent = "?";
+      th.appendChild(document.createTextNode(" "));
+      th.appendChild(tipBtn);
+    }
+    th.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest("[data-glossary]")) return;
       if (state.sortKey === col.key) {
         state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
       } else {
         state.sortKey = col.key;
-        state.sortDir = "desc";
+        state.sortDir = col.isOwner ? "asc" : "desc";
       }
       render();
     });
@@ -347,6 +367,27 @@ function render() {
     for (const col of columns) {
       const td = document.createElement("td");
       const raw = player[col.key];
+      if (col.isOwner) {
+        const pill = document.createElement("span");
+        const isFa = !raw || raw === "FA" || raw === "Free Agent";
+        pill.className = "owner-pill" + (player.engOwnerIsMine ? " is-mine" : (isFa ? " is-fa" : ""));
+        pill.textContent = isFa ? "FA" : String(raw);
+        td.appendChild(pill);
+        tr.appendChild(td);
+        continue;
+      }
+      if (col.isVorp) {
+        if (!missing(raw)) {
+          const n = Number(raw);
+          const pill = document.createElement("span");
+          const cls = n >= 4.0 ? " is-elite" : (n > 0.2 ? " is-pos" : (n < -0.2 ? " is-neg" : " is-flat"));
+          pill.className = "vorp-pill" + cls;
+          pill.textContent = (n > 0 ? "+" : "") + format(n, 1);
+          td.appendChild(pill);
+        }
+        tr.appendChild(td);
+        continue;
+      }
       let text = format(raw, col.digits);
       if (col.signed && text && Number(raw) > 0) text = "+" + text;
       if (col.key === "engEdge" && text) {

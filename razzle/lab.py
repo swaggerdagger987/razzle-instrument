@@ -408,19 +408,30 @@ def render_lab_page(
                 f"<td class='num{' win-cell' if w2 else ''}'>{escape(fmt_fn(raw2))}</td></tr>"
             )
 
-        rows_html = "".join(
+        is_dyn = str(val_universe.get("mode") or "dynasty").lower() == "dynasty"
+        v1_vorp = (p1.get("relativeDominance") or {}).get("weeklyVorpAvg")
+        v2_vorp = (p2.get("relativeDominance") or {}).get("weeklyVorpAvg")
+        rows_list = [
+            row_cmp("Income (Your DCF)", pl1["income"]["mid"], pl2["income"]["mid"], fmt_i, gl_key="dcf"),
+            row_cmp("Peer Comps", pl1["comps"]["mid"], pl2["comps"]["mid"], fmt_i, gl_key="comps"),
+            row_cmp("Precedent Trades", pl1["precedent"]["mid"], pl2["precedent"]["mid"], fmt_i, gl_key="market"),
+        ]
+        if is_dyn:
+            rows_list.append(row_cmp("Cost (Draft Cap)", pl1["cost"]["mid"], pl2["cost"]["mid"], fmt_i, gl_key="cost"))
+        rows_list.extend(
             [
-                row_cmp("Income (Your DCF)", pl1["income"]["mid"], pl2["income"]["mid"], fmt_i, gl_key="dcf"),
-                row_cmp("Peer Comps", pl1["comps"]["mid"], pl2["comps"]["mid"], fmt_i, gl_key="comps"),
-                row_cmp("Precedent Trades", pl1["precedent"]["mid"], pl2["precedent"]["mid"], fmt_i, gl_key="market"),
-                row_cmp("Cost (Draft Cap)", pl1["cost"]["mid"], pl2["cost"]["mid"], fmt_i, gl_key="cost"),
                 row_cmp("DCF vs Mkt Edge", p1.get("mispricingPct"), p2.get("mispricingPct"), lambda v: f"{v:+.1f}%" if v is not None else "—", gl_key="market_edge"),
+                row_cmp("Weekly VORP (vs Pos)", v1_vorp, v2_vorp, lambda v: f"{v:+.1f}" if v is not None else "—", gl_key="weekly_vorp"),
                 row_cmp("Projected PPG", p1["thesisPpg"], p2["thesisPpg"], lambda v: f"{v:.1f}", gl_key="par"),
                 row_cmp("Weekly σ (lower=safer)", p1["weeklySd"], p2["weeklySd"], lambda v: f"±{v:.1f}", higher_better=False, gl_key="weekly_sd"),
                 row_cmp("Empirical Leverage", p1["leverage"]["score"], p2["leverage"]["score"], lambda v: str(v), gl_key="leverage_score"),
-                f"<tr><th>{_tip('age_curve', 'Age · Draft Pick')}</th><td class='num'>{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}</td><td class='num'>{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}</td></tr>",
             ]
         )
+        if is_dyn:
+            rows_list.append(
+                f"<tr><th>{_tip('age_curve', 'Age · Draft Pick')}</th><td class='num'>{p1['age']:.1f} · #{p1.get('draftPick') or 'UDFA'}</td><td class='num'>{p2['age']:.1f} · #{p2.get('draftPick') or 'UDFA'}</td></tr>"
+            )
+        rows_html = "".join(rows_list)
         dcf_diff = int(p1["intrinsicValue"] - p2["intrinsicValue"])
         leader_p, trailer_p = (p1, p2) if dcf_diff >= 0 else (p2, p1)
         ppg_gap = float(leader_p["thesisPpg"] - trailer_p["thesisPpg"])

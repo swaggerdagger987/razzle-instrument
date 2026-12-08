@@ -146,6 +146,8 @@ def render_league_lab_page(
         "startingSlots": dict(sc.starting_slots),
         "selA": sel_a,
         "selB": sel_b,
+        "stageParam": str(q.get("stage") or ""),
+        "shareParam": str(q.get("s") or ""),
         "teams": compact_teams,
         "verdict": [
             {
@@ -214,6 +216,11 @@ def render_league_lab_page(
     </div>
     <div class="ll-moves-row" id="ll-moves-row">
       <span class="meta-sm">No moves staged yet. Click <strong>Send →</strong>, pick a destination team, drop to waivers, or search a Free Agent below.</span>
+    </div>
+    <div class="share-action-bar" style="margin-top:10px;">
+      <button type="button" class="share-btn primary-subtle" id="ll-copy-link">Copy Share Link</button>
+      <button type="button" class="share-btn" id="ll-copy-md">Copy Reddit Table</button>
+      <button type="button" class="share-btn" id="ll-save-png">Save 2x PNG</button>
     </div>
     <div class="staff-notes-grid" id="ll-verdict-grid" style="margin-top:10px;"></div>
   </section>

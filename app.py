@@ -1028,6 +1028,53 @@ def shell_nav(user, active=None, thesis=None):
     )
 
 
+def freshness_summary_text():
+    try:
+        from razzle.stats_sync import get_stats_freshness
+
+        f = get_stats_freshness()
+        wk = int(f.get("maxWeek") or 13)
+        ssn = int(f.get("season") or 2026)
+        return f"{ssn} Stats through W{wk} · Injuries synced live"
+    except Exception:
+        return "2026 Stats through W13 · Injuries synced live"
+
+
+def render_multi_league_bar(choices, link, return_to="/home"):
+    """Instant 1-click league switcher bar when a Sleeper account has 2+ leagues."""
+    if not choices or len(choices) < 2:
+        return ""
+    active_id = str((link or {}).get("league_id") or "")
+    pills = []
+    for ch in choices:
+        lid = str(ch.get("league_id") or "")
+        is_on = lid == active_id
+        pills.append(
+            '<form method="post" action="/sleeper/league" style="margin:0;">'
+            f'<input type="hidden" name="league_id" value="{h(lid)}">'
+            f'<input type="hidden" name="return_to" value="{h(return_to)}">'
+            f'<button type="submit" class="league-pill{" on" if is_on else ""}">{h(ch.get("name") or lid)}</button>'
+            "</form>"
+        )
+    return (
+        '<div class="multi-league-bar" aria-label="Switch Sleeper league">'
+        '<span class="multi-league-lbl">Your Leagues</span>'
+        + "".join(pills)
+        + "</div>"
+    )
+
+
+def thesis_summary_for_universe(thesis, val_u=None):
+    if isinstance(val_u, dict) and val_u.get("thesis"):
+        return list(val_u["thesis"])
+    raw = thesis.active_summary() if thesis else ["Razzle Baseline (5y DCF · 15% discount)"]
+    mode = str((val_u or {}).get("mode") or (thesis.mode if thesis else "dynasty")).lower()
+    if mode == "redraft":
+        cleaned = [s for s in raw if "5y DCF" not in s and "Forever" not in s and "Win-Now" not in s]
+        return ["Redraft ROS (W14–W17)"] + cleaned if cleaned else ["Redraft ROS (W14–W17 · Empirical VORP)"]
+    return raw
+
+
 def layout(title, body, *, user=None, war=False, active=None, tagline=None, page="", extra_head="", extra_scripts="", thesis=None, return_to="/home"):
     from razzle.thesis import UserThesis
     from razzle.views import render_model_drawer
@@ -1038,6 +1085,7 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
     tagline_html = f'<p class="page-kicker">{h(tagline)}</p>' if tagline else ""
     doc_title = f"{title} · Razzle" if title != "Razzle" else "Razzle"
     drawer_html = render_model_drawer(th, h, return_to=return_to)
+    fresh_txt = freshness_summary_text()
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1063,7 +1111,10 @@ def layout(title, body, *, user=None, war=False, active=None, tagline=None, page
 <main>
 {tagline_html}
 {body}
-<p class="watermark">razzle.lol — let's razzle dazzle em baby</p>
+<footer class="page-footer-row">
+  <span class="freshness-bar"><span class="freshness-dot" aria-hidden="true"></span>{h(fresh_txt)}</span>
+  <span class="watermark">razzle.lol — let's razzle dazzle em baby</span>
+</footer>
 </main>
 {drawer_html}
 <script src="/design/razzle.js"></script>
@@ -1451,8 +1502,9 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
         + "</div></details>"
     )
 
+    multi_bar = render_multi_league_bar(choices, link, return_to="/home")
     if league_intel:
-        main_blocks = render_portfolio_desk(league_intel, th, h)
+        main_blocks = multi_bar + render_portfolio_desk(league_intel, th, h)
     else:
         quick_presets = "".join(
             f'<button type="submit" name="preset" value="{h(k)}" class="preset-chip{" on" if th.name == p.name else ""}">{h(p.name)}</button>'
@@ -1481,10 +1533,10 @@ def page_home(user, link, choices, snapshot, error=None, engine_result=None, the
             )
             board_html = (
                 '<section class="card"><p class="kicker">Biggest Football Field Discounts (Your DCF vs Precedent Market)</p>'
-                '<table class="standings"><thead><tr><th>Player</th><th>Team</th><th class="num">Your DCF</th>'
+                '<table class="standings ledger-clean"><thead><tr><th>Player</th><th>Team</th><th class="num">Your DCF</th>'
                 f'<th class="num">Market</th><th class="num">Edge</th></tr></thead><tbody>{trows}</tbody></table></section>'
             )
-        main_blocks = ribbon + board_html
+        main_blocks = multi_bar + ribbon + board_html
 
     body = "\n".join([
         err,
@@ -1739,6 +1791,7 @@ def _render_skill_tear_sheet(
     league_intel=None,
     thesis=None,
     view_mode="sheet",
+    session_key="",
 ):
     from razzle.intel import compute_team_ripples, get_player_intel_summary, get_poller_status
     from razzle.player_sheet import build_nfl_skill_context, render_tear_sheet
@@ -1752,7 +1805,7 @@ def _render_skill_tear_sheet(
 
     val_row = (val_universe.get("players") or {}).get(gsis) if (val_universe and gsis) else None
     val_mode = str((val_universe or {}).get("mode") or (thesis.mode if thesis else "dynasty"))
-    intel_summary = get_player_intel_summary(gsis) if gsis else {}
+    intel_summary = get_player_intel_summary(gsis, session_key=session_key) if gsis else {}
     team_ripples = compute_team_ripples(gsis, (val_universe or {}).get("players") or {}) if (gsis and val_universe) else []
     poller_status = get_poller_status()
 
@@ -1763,11 +1816,9 @@ def _render_skill_tear_sheet(
                 in_league_trades.append(tr)
 
     active_nudge = 0.0
-    thesis_summary = []
-    if thesis is not None:
-        thesis_summary = thesis.active_summary()
-        if gsis and gsis in thesis.player_nudges:
-            active_nudge = float(thesis.player_nudges[gsis].get("boost_pct") or 0.0)
+    thesis_summary = thesis_summary_for_universe(thesis, val_universe)
+    if thesis is not None and gsis and gsis in thesis.player_nudges:
+        active_nudge = float(thesis.player_nudges[gsis].get("boost_pct") or 0.0)
 
     ctx = build_nfl_skill_context(
         gsis=gsis,
@@ -1799,7 +1850,7 @@ def _render_skill_tear_sheet(
     return render_tear_sheet(ctx, h, sample_badge())
 
 
-def page_player(query, user=None, *, thesis=None, val_universe=None, league_snapshot=None, league_intel=None):
+def page_player(query, user=None, *, thesis=None, val_universe=None, league_snapshot=None, league_intel=None, session_key=""):
     from razzle.player_sheet import (
         render_college_tear,
         render_sparse_card,
@@ -1877,6 +1928,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                             league_intel=league_intel,
                             thesis=thesis,
                             view_mode=view_mode,
+                            session_key=session_key,
                         )
                     elif not gsis:
                         inner = render_empty_card(
@@ -1928,6 +1980,7 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                     league_intel=league_intel,
                     thesis=thesis,
                     view_mode=view_mode,
+                    session_key=session_key,
                 )
             else:
                 meta = load_engine_snapshot()
@@ -1948,6 +2001,8 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                         val_universe=val_universe,
                         league_intel=league_intel,
                         thesis=thesis,
+                        view_mode=view_mode,
+                        session_key=session_key,
                     )
                 else:
                     inner = render_empty_card(
@@ -2018,6 +2073,8 @@ def page_player(query, user=None, *, thesis=None, val_universe=None, league_snap
                         val_universe=val_universe,
                         league_intel=league_intel,
                         thesis=thesis,
+                        view_mode=view_mode,
+                        session_key=session_key,
                     )
                     for player in found
                 )
@@ -2167,7 +2224,11 @@ def screener_html(user, thesis=None):
     template = path.read_text(encoding="utf-8")
     nav = shell_nav(user, active="screener", thesis=th)
     drawer = render_model_drawer(th, h, return_to="/screener/")
-    return template.replace("__SHELL_NAV__", nav).replace("__MODEL_DRAWER__", drawer)
+    return (
+        template.replace("__SHELL_NAV__", nav)
+        .replace("__MODEL_DRAWER__", drawer)
+        .replace("__FRESHNESS_TEXT__", h(freshness_summary_text()))
+    )
 
 
 def cookies_of(handler):
@@ -2274,8 +2335,21 @@ def thesis_cookie_header(thesis):
     return ("Set-Cookie", f"razzle_thesis={val}; SameSite=Lax; Path=/; Max-Age=2592000")
 
 
+def desk_session_id(handler, *, create=False):
+    """Per-visitor session key for isolating manual overrides & tweet drops."""
+    if handler is not None:
+        raw = cookies_of(handler).get("razzle_desk_sid") or ""
+        if re.fullmatch(r"[A-Za-z0-9_\-]{8,80}", raw):
+            return raw, []
+    if not create:
+        return "", []
+    sid = secrets.token_urlsafe(24)
+    return sid, [("Set-Cookie", f"razzle_desk_sid={sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000")]
+
+
 def resolve_user_context(user, handler=None, *, need_intel=False, intel_if_cached=False, query=None):
     """Return (thesis, link, snapshot, scoring, val_universe, league_intel, sidx)."""
+    from razzle.intel import get_session_intel_overlay
     from razzle.portfolio import build_league_intelligence, get_cached_league_intelligence
     from razzle.scoring import compile_sleeper_scoring
     from razzle.valuation import compute_valuations
@@ -2297,7 +2371,9 @@ def resolve_user_context(user, handler=None, *, need_intel=False, intel_if_cache
     except SleeperError:
         sidx = None
 
-    val_universe = compute_valuations(thesis, scoring, sleeper_index=sidx)
+    sid, _ = desk_session_id(handler, create=False)
+    session_overlay = get_session_intel_overlay(sid) if sid else None
+    val_universe = compute_valuations(thesis, scoring, sleeper_index=sidx, session_intel=session_overlay)
     league_intel = None
     if snapshot and (need_intel or intel_if_cached):
         state = _safe_state() or {}
@@ -2398,7 +2474,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(img_bytes)
             return
         if path == "/api/health":
-            self.send_json(200, {"ok": True, "service": "razzle-instrument", "season": 2026})
+            from razzle.stats_sync import get_stats_freshness
+
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": "razzle-instrument",
+                    "season": 2026,
+                    "statsFreshness": get_stats_freshness(),
+                },
+            )
             return
         if path == "/api/intel/status":
             from razzle.intel import get_poller_status
@@ -2557,9 +2643,33 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/valuations.json":
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False, query=params)
-            compact = {
-                gid: {
+            thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(
+                user, self, need_intel=False, intel_if_cached=bool(user), query=params
+            )
+            owner_map = {}
+            my_rids = set((snap or {}).get("mine") or [])
+            if intel and intel.get("teams"):
+                for t in intel["teams"]:
+                    lbl = t["label"]
+                    is_mine = bool(t.get("isMine"))
+                    for a in t.get("assets") or []:
+                        if a.get("gsisId"):
+                            owner_map[a["gsisId"]] = (lbl, is_mine)
+            elif snap and snap.get("teams"):
+                by_sl = val_u.get("bySleeper") or {}
+                for t in snap["teams"]:
+                    lbl = t.get("label") or ""
+                    is_mine = t.get("roster_id") in my_rids
+                    for entry in list(t.get("starters") or []) + list(t.get("bench") or []):
+                        pid, _nm = roster_entry_parts(entry)
+                        if pid and str(pid) in by_sl:
+                            owner_map[by_sl[str(pid)]["gsisId"]] = (lbl, is_mine)
+            league_connected = bool(intel or (snap and snap.get("teams")))
+            compact = {}
+            for gid, v in (val_u.get("players") or {}).items():
+                own = owner_map.get(gid)
+                rd = v.get("relativeDominance") or {}
+                compact[gid] = {
                     "intrinsicValue": v["intrinsicValue"],
                     "marketValue": v["marketValue"],
                     "compsValue": v["compsValue"],
@@ -2568,16 +2678,18 @@ class Handler(BaseHTTPRequestHandler):
                     "leverageScore": v["leverage"]["score"],
                     "thesisPpg": v["thesisPpg"],
                     "weeklySd": v["weeklySd"],
+                    "weeklyVorpAvg": rd.get("weeklyVorpAvg"),
+                    "ownerLabel": own[0] if own else ("FA" if league_connected else ""),
+                    "ownerIsMine": bool(own[1]) if own else False,
                     "titleOddsPp": v.get("engineTitlePp"),
                 }
-                for gid, v in (val_u.get("players") or {}).items()
-            }
             self.send_json(
                 200,
                 {
                     "mode": val_u.get("mode"),
                     "superflex": val_u.get("superflex"),
-                    "thesis": thesis.active_summary(),
+                    "leagueConnected": league_connected,
+                    "thesis": thesis_summary_for_universe(thesis, val_u),
                     "scoring": val_u.get("scoring"),
                     "players": compact,
                 },
@@ -2589,12 +2701,12 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
             thesis, _link, _snap, _sc, val_u, _intel, _sidx = resolve_user_context(user, self, need_intel=False, query=params)
-            body = render_lab_page(val_u, params, thesis.active_summary(), h)
+            body = render_lab_page(val_u, params, thesis_summary_for_universe(thesis, val_u), h)
             ret = "/lab?" + urllib.parse.urlencode(params) if params else "/lab"
             self.send_html(
                 200,
                 layout(
-                    "Comparison Lab",
+                    "Compare Players",
                     body,
                     user=user,
                     active="lab",
@@ -2613,40 +2725,36 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
             thesis, _link, _snap, _sc, val_u, intel, sidx = resolve_user_context(user, self, need_intel=bool(user), query=params)
+            if user and intel and intel.get("teams"):
+                teams_list = intel["teams"]
+                my_rid = int((intel.get("mine") or teams_list[0])["roster_id"])
+                ta_str = params.get("team_a") or str(my_rid)
+                tb_str = params.get("team_b") or str(next((t["roster_id"] for t in teams_list if str(t["roster_id"]) != ta_str), my_rid))
+                staged = []
+                for k in ("a1", "a2", "a3"):
+                    if params.get(k):
+                        staged.append(f"{params[k]}:{ta_str}:{tb_str}")
+                for k in ("b1", "b2", "b3"):
+                    if params.get(k):
+                        staged.append(f"{params[k]}:{tb_str}:{ta_str}")
+                q_out = {"a": ta_str, "b": tb_str}
+                if staged:
+                    q_out["stage"] = ",".join(staged)
+                self.redirect("/league-lab?" + urllib.parse.urlencode(q_out))
+                return
             try:
                 ta_rid = int(params["team_a"]) if params.get("team_a") else None
                 tb_rid = int(params["team_b"]) if params.get("team_b") else None
             except (TypeError, ValueError):
                 ta_rid = tb_rid = None
-            if intel and intel.get("teams") and (ta_rid is None or tb_rid is None):
-                teams_list = intel["teams"]
-                if ta_rid is None:
-                    ta_rid = int((intel.get("mine") or teams_list[0])["roster_id"])
-                    params["team_a"] = str(ta_rid)
-                if tb_rid is None:
-                    other = next((t for t in teams_list if int(t["roster_id"]) != ta_rid), None)
-                    if other:
-                        tb_rid = int(other["roster_id"])
-                        params["team_b"] = str(tb_rid)
-
             side_a = [params.get(k) for k in ("a1", "a2", "a3") if params.get(k)]
             side_b = [params.get(k) for k in ("b1", "b2", "b3") if params.get(k)]
             if not side_a and not side_b:
-                if intel and intel.get("teams") and ta_rid and tb_rid:
-                    ta_obj = next((t for t in intel["teams"] if int(t["roster_id"]) == ta_rid), None)
-                    tb_obj = next((t for t in intel["teams"] if int(t["roster_id"]) == tb_rid), None)
-                    if ta_obj and ta_obj.get("assets"):
-                        side_a = [ta_obj["assets"][0]["gsisId"]]
-                        params["a1"] = side_a[0]
-                    if tb_obj and tb_obj.get("assets"):
-                        side_b = [tb_obj["assets"][0]["gsisId"]]
-                        params["b1"] = side_b[0]
-                if not side_a and not side_b:
-                    chase = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Ja'Marr Chase"), "")
-                    jsn = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Jaxon Smith-Njigba"), "")
-                    if chase and jsn:
-                        side_a, side_b = [chase], [jsn]
-                        params["a1"], params["b1"] = chase, jsn
+                chase = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Ja'Marr Chase"), "")
+                jsn = next((p["gsisId"] for p in (val_u.get("players") or {}).values() if p["name"] == "Jaxon Smith-Njigba"), "")
+                if chase and jsn:
+                    side_a, side_b = [chase], [jsn]
+                    params["a1"], params["b1"] = chase, jsn
             trade_eval = evaluate_trade_sandbox(
                 side_a_keys=side_a,
                 side_b_keys=side_b,
@@ -2657,15 +2765,15 @@ class Handler(BaseHTTPRequestHandler):
                 sleeper_index=sidx,
             )
             notes = trade_desk_notes(trade_eval, intel)
-            body = render_trade_sandbox_page(val_u, intel, trade_eval, notes, params, thesis.active_summary(), h)
+            body = render_trade_sandbox_page(val_u, intel, trade_eval, notes, params, thesis_summary_for_universe(thesis, val_u), h)
             ret = "/trade?" + urllib.parse.urlencode(params) if params else "/trade"
             self.send_html(
                 200,
                 layout(
-                    "Trade Sandbox",
+                    "Trade Calculator",
                     body,
                     user=user,
-                    active="trade",
+                    active="league-lab",
                     page="page-trade",
                     extra_head='<link rel="stylesheet" href="/player.css">',
                     thesis=thesis,
@@ -2679,6 +2787,7 @@ class Handler(BaseHTTPRequestHandler):
             thesis, _link, snap, _sc, val_u, intel, _sidx = resolve_user_context(
                 user, self, need_intel=False, intel_if_cached=bool(user), query=params
             )
+            sid, _ = desk_session_id(self, create=False)
             self.send_html(
                 200,
                 page_player(
@@ -2688,6 +2797,7 @@ class Handler(BaseHTTPRequestHandler):
                     val_universe=val_u,
                     league_snapshot=snap,
                     league_intel=intel,
+                    session_key=sid,
                 ),
             )
             return
@@ -2696,10 +2806,12 @@ class Handler(BaseHTTPRequestHandler):
 
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
+            thesis, link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
                 user, self, need_intel=bool(user), query=params
             )
-            body = render_league_lab_page(intel, val_u, thesis.active_summary(), h, query=params)
+            choices = get_choices(user["id"]) if user else []
+            multi_bar = render_multi_league_bar(choices, link, return_to="/league-lab")
+            body = multi_bar + render_league_lab_page(intel, val_u, thesis_summary_for_universe(thesis, val_u), h, query=params)
             self.send_html(
                 200,
                 layout(
@@ -2792,10 +2904,12 @@ class Handler(BaseHTTPRequestHandler):
 
             query = urllib.parse.parse_qs(parsed.query)
             params = {key: values[0] for key, values in query.items() if values}
-            thesis, _link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
+            thesis, link, _snap, _sc, val_u, intel, _sidx = resolve_user_context(
                 user, self, need_intel=bool(user), query=params
             )
-            body = render_league_lab_page(intel, val_u, thesis.active_summary(), h, query=params)
+            choices = get_choices(user["id"]) if user else []
+            multi_bar = render_multi_league_bar(choices, link, return_to="/league-lab")
+            body = multi_bar + render_league_lab_page(intel, val_u, thesis_summary_for_universe(thesis, val_u), h, query=params)
             self.send_html(
                 200,
                 layout(
@@ -2841,10 +2955,12 @@ class Handler(BaseHTTPRequestHandler):
         if not return_to.startswith("/") or return_to.startswith("//"):
             return_to = "/screener/"
 
+        sid, extra_cookies = desk_session_id(self, create=True)
+
         if path == "/api/intel/ingest":
             gsis_id = (form.get("gsis_id") or "").strip()
             text = (form.get("text") or "").strip()
-            handle = (form.get("source_handle") or "GM Tweet Drop").strip()
+            handle = (form.get("source_handle") or "Your Desk Note").strip()
             url = (form.get("source_url") or "").strip()
             status_hint = (form.get("status_hint") or "").strip()
             agent_ov = (form.get("agent_override") or "").strip()
@@ -2856,7 +2972,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 ppg_d = None
             if gsis_id and text:
-                intel_mod.ingest_manual_intel(
+                intel_mod.ingest_session_intel(
+                    sid,
                     gsis_id=gsis_id,
                     text=text,
                     source_handle=handle,
@@ -2882,7 +2999,8 @@ class Handler(BaseHTTPRequestHandler):
                     rec_d = float(rec_raw) if rec_raw != "" else None
                 except ValueError:
                     rec_d = None
-                intel_mod.set_player_override(
+                intel_mod.set_session_override(
+                    sid,
                     gsis_id=gsis_id,
                     status_override=(form.get("status_override") or "").strip(),
                     return_week_override=ret_wk,
@@ -2895,7 +3013,10 @@ class Handler(BaseHTTPRequestHandler):
             ev_id = (form.get("event_id") or "").strip()
             active = (form.get("active") or "1").strip() == "1"
             if ev_id:
-                intel_mod.toggle_intel_event(ev_id, active)
+                intel_mod.toggle_session_event(sid, ev_id, active)
+        elif path == "/api/intel/clear-session":
+            gsis_id = (form.get("gsis_id") or "").strip() or None
+            intel_mod.clear_session_intel(sid, gsis_id=gsis_id)
         elif path == "/api/intel/sync":
             intel_mod.sync_all_feeds(force_sleeper_download=True)
         elif path == "/api/intel/settings":
@@ -2906,7 +3027,7 @@ class Handler(BaseHTTPRequestHandler):
             if tok:
                 intel_mod.sync_x_api_tweets()
 
-        self.redirect(return_to)
+        self.redirect(return_to, extra_cookies)
 
     def post_guest_connect(self, form):
         """One-click live session + Sleeper league connect for instant walkthroughs."""
@@ -3093,7 +3214,10 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         th = load_user_thesis(user, self)
-        self.redirect("/home", [thesis_cookie_header(th)])
+        ret = (form.get("return_to") or "").strip()
+        if not (ret.startswith("/") and not ret.startswith("//")):
+            ret = "/home"
+        self.redirect(ret, [thesis_cookie_header(th)])
 
     def post_league(self, user, form):
         league_id = clean_league_id(form.get("league_id"))
@@ -3127,7 +3251,10 @@ class Handler(BaseHTTPRequestHandler):
             save_user_thesis(user, th)
         except Exception:
             pass
-        self.redirect("/home", [thesis_cookie_header(th)])
+        ret = (form.get("return_to") or "").strip()
+        if not (ret.startswith("/") and not ret.startswith("//")):
+            ret = "/home"
+        self.redirect(ret, [thesis_cookie_header(th)])
 
     def home_html(self, user, error=None, thesis_form=None):
         choices = get_choices(user["id"])
@@ -3283,6 +3410,7 @@ def prewarm_caches():
         from razzle import intel as intel_mod
         from razzle.headshots import prefetch_headshots_for_players
         from razzle.player_data import load_engine_details, load_nfl_schedule, load_player_meta
+        from razzle.stats_sync import start_stats_refresher
         from razzle.valuation import compute_valuations
 
         load_catalog()
@@ -3297,6 +3425,7 @@ def prewarm_caches():
         except Exception:
             sidx = None
         intel_mod.start_background_poller(600)
+        start_stats_refresher()
         val_u = compute_valuations(sleeper_index=sidx)
         print("MacBook RAM cache warm (all NFL seasons, 2026 W1-13, bios, schedule, intel store, baseline valuations).", flush=True)
         # Warm top NFL skill headshots on disk in background so tear sheets load photos instantly

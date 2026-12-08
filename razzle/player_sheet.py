@@ -646,7 +646,60 @@ def _render_valuation_bridge(
         )
     )
 
+    is_redraft = ctx.val_mode == "redraft"
+    has_sess_ov = bool((ctx.intel_summary or {}).get("hasSessionOverride") or bridge.get("hasOverride"))
+    sess_badge = (
+        '<span class="session-note-pill">Private to your session</span>'
+        if has_sess_ov
+        else ""
+    )
+    y27_field = (
+        ""
+        if is_redraft
+        else (
+            f'<label>2027 Recovery %'
+            f'<input type="number" name="year1_recovery_pct" step="1" min="-25" max="0" placeholder="Auto" value="{escape(ov_rec)}">'
+            f'</label>'
+        )
+    )
+    note_placeholder = (
+        "e.g. Coach confirmed out through Week 17"
+        if is_redraft
+        else "e.g. Coach confirmed done until 2027 camp"
+    )
+
+    rd = val.get("relativeDominance") or {}
+    pl = val.get("pillars") or {}
+    share_obj = {
+        "name": ctx.name,
+        "pos": ctx.pos,
+        "team": ctx.team,
+        "mode": ctx.val_mode,
+        "intrinsic": final_v,
+        "market": market_v,
+        "edgePct": val.get("mispricingPct"),
+        "signal": val.get("signal") or "",
+        "ppg": val.get("thesisPpg"),
+        "sd": val.get("weeklySd"),
+        "vorpAvg": rd.get("weeklyVorpAvg"),
+        "vorpBadge": rd.get("badgeText") or "",
+        "bridge": {
+            "healthyBase": healthy,
+            "availabilityDelta": avail_d,
+            "newsDelta": news_d,
+            "gutDelta": gut_d,
+            "finalIntrinsic": final_v,
+        },
+        "pillars": {
+            "income": (pl.get("income") or {}).get("mid"),
+            "comps": (pl.get("comps") or {}).get("mid"),
+            "precedent": (pl.get("precedent") or {}).get("mid"),
+            "cost": (pl.get("cost") or {}).get("mid"),
+        },
+    }
+
     bridge_html = f"""
+<script type="application/json" id="rz-player-share-data">{_safe_json(share_obj)}</script>
 <div class="bridge-grid">
   <div class="bridge-step">
     <span class="bridge-lbl">Healthy Base</span>
@@ -678,8 +731,13 @@ def _render_valuation_bridge(
     <span class="bridge-sub">Market: {_fmt_int(market_v)}</span>
   </div>
 </div>
-<details class="override-drawer"{' open' if bridge.get('hasOverride') else ''}>
-  <summary class="override-summary">Override Dr. Dolphin / Return Timeline {ov_badge}</summary>
+<div class="share-action-bar">
+  <button type="button" class="share-btn" data-player-copy-md>Copy Reddit Table</button>
+  <button type="button" class="share-btn primary-subtle" data-player-save-png>Save 2x PNG Card</button>
+  {sess_badge}
+</div>
+<details class="override-drawer"{' open' if has_sess_ov else ''}>
+  <summary class="override-summary">Override Dr. Dolphin / Return Timeline {ov_badge} <span class="session-note-pill">Private to your session</span></summary>
   <form method="post" action="/api/intel/override" class="override-form">
     <input type="hidden" name="gsis_id" value="{escape(ctx.gsis_id)}">
     <input type="hidden" name="return_to" value="{escape(return_to)}">
@@ -692,14 +750,12 @@ def _render_valuation_bridge(
     <label>ROS PPG %
       <input type="number" name="ros_ppg_delta_pct" step="1" min="-45" max="35" placeholder="Auto" value="{escape(ov_ppg)}">
     </label>
-    <label>2027 Recovery %
-      <input type="number" name="year1_recovery_pct" step="1" min="-25" max="0" placeholder="Auto" value="{escape(ov_rec)}">
-    </label>
-    <label class="span-2">Desk Note
-      <input type="text" name="note" placeholder="e.g. Coach confirmed done until 2027 camp" value="{escape(ov_note)}">
+    {y27_field}
+    <label class="span-2">Your Desk Note (Private to your session)
+      <input type="text" name="note" placeholder="{escape(note_placeholder)}" value="{escape(ov_note)}">
     </label>
     <div class="override-actions">
-      <button type="submit" class="primary btn-sm">Save Override to MacBook</button>
+      <button type="submit" class="primary btn-sm">Save Private Override</button>
       <button type="submit" name="clear" value="1" class="btn-export btn-sm">Reset to Live Feeds</button>
     </div>
   </form>
@@ -846,16 +902,60 @@ def _render_player_math_builder(
     news_d = int(bridge.get("newsDelta") or 0)
 
     pillar_note_rows = ""
-    for pk, plbl, gkey in (
-        ("income", "Income (DCF)", "dcf"),
-        ("comps", "Peer Comps", "comps"),
-        ("precedent", "Market Trades", "market"),
-        ("cost", "Draft Cost", "cost"),
-    ):
+    pillar_spec = (
+        (("income", "Income (DCF)", "dcf"), ("comps", "Peer Comps", "comps"), ("precedent", "Market Trades", "market"))
+        if ctx.val_mode == "redraft"
+        else (("income", "Income (DCF)", "dcf"), ("comps", "Peer Comps", "comps"), ("precedent", "Market Trades", "market"), ("cost", "Draft Cost", "cost"))
+    )
+    for pk, plbl, gkey in pillar_spec:
         txt = p_notes.get(pk)
         if txt:
             pillar_note_rows += f"<li><strong>{_tip(gkey, plbl)}:</strong> {escape(txt)}</li>"
     pillar_notes_html = f'<ul class="meta-sm" style="margin:8px 0 0;padding-left:18px;">{pillar_note_rows}</ul>' if pillar_note_rows else ""
+
+    option_note = str(dcf.get("optionNote") or "")
+    option_note_html = f'<p class="meta-sm" style="margin:6px 0 0;">{escape(option_note)}</p>' if option_note else ""
+    sunday_ppg = float(ppg_steps.get("sundayPpg") if ppg_steps.get("sundayPpg") is not None else final_ppg)
+    adj_summary = str(ppg_steps.get("adjSummary") or "")
+    ppg_note_extra = f" · {escape(adj_summary)}" if adj_summary else ""
+
+    # Step 04: Week-by-Week Empirical Weekly VORP ("Relative Dominance") proof table
+    rd = val.get("relativeDominance") or {}
+    vorp_weeks = rd.get("weeks") or []
+    vorp_step_html = ""
+    if rd:
+        vw_rows = "".join(
+            f"<tr><td>W{int(w['week'])}</td>"
+            f"<td class='num'>{float(w['pts']):.1f}</td>"
+            f"<td class='num'>{float(w['repPts']):.1f}</td>"
+            f"<td class='num {'vorp-pos' if float(w['vorp']) >= 0 else 'vorp-neg'}'><strong>{float(w['vorp']):+.1f}</strong></td>"
+            f"<td class='num'>{float(w['z']):+.2f}σ</td></tr>"
+            for w in vorp_weeks
+        )
+        vw_table = (
+            "<div class='standings-wrap' style='margin-top:8px;'><table class='sheet-table compact vorp-week-table'>"
+            "<thead><tr><th>Wk</th><th class='num'>Pts</th><th class='num'>Pos Repl</th>"
+            "<th class='num'>Weekly VORP</th><th class='num'>Pos Z</th></tr></thead>"
+            f"<tbody>{vw_rows}</tbody></table></div>"
+            if vw_rows
+            else "<p class='meta-sm' style='margin:6px 0 0;'>No recorded 2026 weekly starts yet — VORP uses projected PPG vs empirical replacement.</p>"
+        )
+        vorp_step_html = f"""
+    <div class="math-step">
+      <div class="math-step-head">
+        <span class="math-step-num">04</span>
+        <span class="math-step-title">Relative Dominance · Week-by-Week VORP {_tip('weekly_vorp')}</span>
+        <span class="math-step-out">{float(rd.get('weeklyVorpAvg') or 0):+.1f} VORP/wk</span>
+      </div>
+      <div class="vorp-stat-row">
+        <div class="vorp-stat-box"><span class="label">Avg VORP / Wk</span><strong>{float(rd.get('weeklyVorpAvg') or 0):+.1f}</strong></div>
+        <div class="vorp-stat-box"><span class="label">2026 Total VORP</span><strong>{float(rd.get('weeklyVorpTotal') or 0):+.1f}</strong></div>
+        <div class="vorp-stat-box"><span class="label">Empirical Repl ({escape(ctx.pos)}{int(rd.get('starterCutoff') or 0)})</span><strong>{float(rd.get('empiricalRepPpg') or rep_ppg):.1f} PPG</strong></div>
+        <div class="vorp-stat-box"><span class="label">Positive VORP Wks</span><strong>{float(rd.get('positiveVorpRate') or 0):.0f}%</strong></div>
+      </div>
+      {vw_table}
+    </div>
+"""
 
     return f"""
 <script type="application/json" id="rz-player-math-data">{_safe_json(client_payload)}</script>
@@ -869,10 +969,10 @@ def _render_player_math_builder(
       <div class="math-step-head">
         <span class="math-step-num">01</span>
         <span class="math-step-title">Projected PPG Recipe {_tip('par')}</span>
-        <span class="math-step-out">{final_ppg:.2f} PPG</span>
+        <span class="math-step-out">{sunday_ppg:.1f} Sunday · {final_ppg:.2f} DCF</span>
       </div>
-      <div class="math-formula-bar">{escape(blend_str)} → Base {base_ppg:.2f} → Final {final_ppg:.2f} PPG</div>
-      <p class="meta-sm" style="margin:6px 0 0;">Active adjustments: {escape(adj_str)}.</p>
+      <div class="math-formula-bar">{escape(blend_str)} → Sunday PPG {sunday_ppg:.1f} → DCF PPG {final_ppg:.2f}</div>
+      <p class="meta-sm" style="margin:6px 0 0;">Active adjustments: {escape(adj_str)}{ppg_note_extra}.</p>
     </div>
 
     <div class="math-step">
@@ -942,6 +1042,7 @@ def _render_player_math_builder(
       </div>
 
       <div class="math-formula-bar" id="mb-formula-live">PV(PAR) = {pv_total:.1f} → Equity Value = {final_intr:,}</div>
+      {option_note_html}
 
       <div class="standings-wrap" style="margin-top:10px;">
         <table class="sheet-table compact">
@@ -968,6 +1069,7 @@ def _render_player_math_builder(
       </div>
       {pillar_notes_html}
     </div>
+    {vorp_step_html}
   </div>
 </details>
 """
@@ -985,8 +1087,24 @@ def _render_intel_ledger(
     x_cfg = bool(poller.get("xConfigured"))
     x_handles = poller.get("xHandles") or []
 
-    # 1-Click Drop Tweet / Breaking News Form
+    # 1-Click Drop Tweet / Breaking News Form (Private to visitor session)
+    has_session_data = bool(intel.get("hasSessionOverlay") or intel.get("hasSessionOverride") or intel.get("sessionEventCount"))
+    clear_sess_btn = (
+        f'<form method="post" action="/api/intel/clear-session" style="margin:0;">'
+        f'<input type="hidden" name="gsis_id" value="{escape(ctx.gsis_id)}">'
+        f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+        f'<button type="submit" class="session-reset-btn">Clear Private Notes</button></form>'
+        if has_session_data
+        else ""
+    )
+    session_banner = (
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">'
+        '<span class="session-note-pill">Private to your session — never alters other managers</span>'
+        + clear_sess_btn
+        + "</div>"
+    )
     drop_form = f"""
+{session_banner}
 <form method="post" action="/api/intel/ingest" class="intel-drop-form">
   <input type="hidden" name="gsis_id" value="{escape(ctx.gsis_id)}">
   <input type="hidden" name="return_to" value="{escape(return_to)}">
@@ -1004,7 +1122,7 @@ def _render_intel_ledger(
       <option value="Season-Ending IR">Season-Ending IR</option>
     </select>
     <input type="number" name="ppg_delta_pct" step="1" min="-45" max="35" placeholder="PPG % (auto)" class="inp-xs">
-    <button type="submit" class="primary btn-sm">Quantify &amp; Store</button>
+    <button type="submit" class="primary btn-sm">Quantify (Private)</button>
   </div>
 </form>
 """
@@ -1039,18 +1157,25 @@ def _render_intel_ledger(
                 f'<a href="{escape(url)}" target="_blank" rel="noopener">{escape(handle)} ↗</a>'
                 if url else escape(handle)
             )
+            is_sess_ev = bool(ev.get("isSession"))
+            sess_tag = ' <span class="session-note-pill">Private</span>' if is_sess_ev else ""
             toggle_lbl = "Mute" if active else "Restore"
-            items_html.append(
-                f'<article class="intel-item{" is-muted" if not active else ""}">'
-                f'<div class="intel-item-top">'
-                f'<span class="intel-agent">{icon} <strong>{escape(ag)}</strong></span>'
-                f'<span class="intel-src">{src_html} · {escape(pub)}</span>'
+            toggle_form = (
                 f'<form method="post" action="/api/intel/toggle" class="intel-toggle-form">'
                 f'<input type="hidden" name="event_id" value="{escape(ev["id"])}">'
                 f'<input type="hidden" name="active" value="{0 if active else 1}">'
                 f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
                 f'<button type="submit" class="btn-micro">{toggle_lbl}</button>'
-                f'</form></div>'
+                f'</form>'
+                if is_sess_ev
+                else ""
+            )
+            items_html.append(
+                f'<article class="intel-item{" is-muted" if not active else ""}">'
+                f'<div class="intel-item-top">'
+                f'<span class="intel-agent">{icon} <strong>{escape(ag)}</strong>{sess_tag}</span>'
+                f'<span class="intel-src">{src_html} · {escape(pub)}</span>'
+                f'{toggle_form}</div>'
                 f'<p class="intel-headline">{escape(ev.get("headline") or "")}</p>'
                 f'<div class="intel-tags">{"".join(tags)}</div>'
                 f'</article>'
@@ -1058,8 +1183,8 @@ def _render_intel_ledger(
         ledger_list = '<div class="intel-list">' + "".join(items_html) + "</div>"
     else:
         ledger_list = (
-            '<p class="sheet-empty">Clean wire — no active injury alerts or negative beat reports stored on MacBook. '
-            'Paste any breaking tweet above to quantify its valuation impact immediately.</p>'
+            '<p class="sheet-empty">Clean wire — no active injury alerts or beat reports flagged. '
+            'Paste any breaking tweet above to test its valuation impact privately in your session.</p>'
         )
 
     # Poller Status & Optional X API v2 Connector Settings
@@ -1075,30 +1200,24 @@ def _render_intel_ledger(
 
     feeds_panel = f"""
 <details class="feeds-drawer">
-  <summary class="override-summary">MacBook Intel Feeds &amp; X (Twitter) API Connector ({int(poller.get("activeEvents") or 0)} active records)</summary>
+  <summary class="override-summary">Live Wire Feed Status ({int(poller.get("activeEvents") or 0)} active records)</summary>
   <div class="feeds-body">
     <div class="intel-tags">{"".join(sync_bits)}</div>
     <form method="post" action="/api/intel/sync" class="inline-form">
       <input type="hidden" name="return_to" value="{escape(return_to)}">
       <button type="submit" class="btn-export btn-sm">↻ Sync Sleeper + ESPN + News Now</button>
     </form>
-    <form method="post" action="/api/intel/settings" class="x-settings-form">
-      <input type="hidden" name="return_to" value="{escape(return_to)}">
-      <label>X API v2 Bearer Token {'(Connected ✓)' if x_cfg else '(Optional — stored locally on MacBook)'}
-        <input type="password" name="x_bearer_token" placeholder="{'•••••••• (leave blank to keep)' if x_cfg else 'Paste X_BEARER_TOKEN to auto-stream Schefter/Rapoport/beats'}">
-      </label>
-      <label>Watched Insider &amp; Beat Handles (comma-separated)
-        <input type="text" name="x_handles" value="{escape(', '.join(x_handles))}">
-      </label>
-      <button type="submit" class="primary btn-sm">Save X Connector</button>
-    </form>
   </div>
 </details>
 """
-    return _section(
-        "Quantified News, Tweets & Injury Ledger (MacBook Store)",
+    ev_cnt = len(events)
+    sub_lbl = f"{ev_cnt} active alert{'s' if ev_cnt != 1 else ''}" if ev_cnt else "Clean wire · Drop a private tweet"
+    auto_open = bool(has_session_data or (ev_cnt > 0 and str(intel.get("status") or "Active") != "Active"))
+    return _disclosure(
+        "Live News, Tweets & Injury Ledger",
+        sub_lbl,
         drop_form + ledger_list + feeds_panel,
-        "Stored locally in data/intel/intel.db and wired directly into Dr. Dolphin, Octo, Hawkeye, and DCF cash flows.",
+        opened=auto_open,
         extra_cls="block-intel",
     )
 
@@ -1198,7 +1317,11 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         c_lbl = "OUT" if pr <= 0.01 else f"{int(round(pr * 100))}%"
         wk_chips.append(f'<span class="wk-chip {c_cls}"><strong>W{wk}</strong> {c_lbl}</span>')
 
-    status_banner_detail = f"{status_txt}" + (f" · {body_part}" if body_part else "") + f" · {ret_label}"
+    # Avoid duplicate "Active · Active · 4/4 ROS games"
+    if ret_label.lower().startswith(status_txt.lower()):
+        status_banner_detail = ret_label if not body_part else f"{status_txt} · {body_part} · {ret_label[len(status_txt):].lstrip(' ·')}"
+    else:
+        status_banner_detail = f"{status_txt}" + (f" · {body_part}" if body_part else "") + f" · {ret_label}"
     headline_note = str(bridge.get("headline") or intel.get("headline") or "")
     status_banner = (
         f'<div class="status-banner sev-{escape(sev)}">'
@@ -1210,6 +1333,19 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         f'<div class="wk-avail-strip">{"".join(wk_chips)}</div>'
         f'</div>'
     )
+
+    # Prominent "Relative Dominance (Weekly VORP)" badge (A1)
+    rd_hero = val.get("relativeDominance") or {}
+    vorp_badge_html = ""
+    if rd_hero and rd_hero.get("badgeText"):
+        v_avg = float(rd_hero.get("weeklyVorpAvg") or 0.0)
+        v_cls = "is-elite" if v_avg >= 4.0 else ("is-pos" if v_avg > 0.2 else ("is-neg" if v_avg < -0.2 else "is-flat"))
+        vorp_badge_html = (
+            f'<div class="vorp-badge {v_cls}">'
+            f'<span>Relative Dominance: <strong>{escape(rd_hero["badgeText"])}</strong></span>'
+            f' {_tip("weekly_vorp")}'
+            f'</div>'
+        )
 
     bio_bits = []
     age = val.get("age") if val.get("age") is not None else (ctx.season_stats or {}).get("age")
@@ -1283,6 +1419,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         </p>
         <p class="ticker-bio">{escape(" · ".join(bio_bits) or "Bio not in roster file.")}</p>
         <p class="ticker-bio faint">{escape(" · ".join(draft_bits))}</p>
+        {vorp_badge_html}
       </div>
     </div>
     <div class="ticker-quote">
@@ -1347,7 +1484,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         extra_cls="block-perf",
     )
     radar_card = _section(
-        "6-Axis Positional Profile",
+        "Film-Room Positional Radar",
         radar_svg,
         "Positional percentile ranks across production, volume, efficiency, floor, age runway, and draft capital.",
         extra_cls="block-radar",
@@ -1579,7 +1716,7 @@ def render_tear_sheet(ctx: PlayerSheetContext, escape: Callable[[Any], str], sam
         league = _section("Your league", "<p class='sheet-note'>Connect a Sleeper league on <a href='/home'>Home</a> to see roster ownership &amp; trade fits here.</p>", extra_cls="block-league")
 
     notes_html = "".join(f"<p class='sheet-note'>{escape(n)}</p>" for n in ctx.notes)
-    source = f'<p class="source-line">Sources: <a href="{escape(ctx.source_url)}">nflverse W1–13</a> · FantasyCalc live trades · MacBook Intel Store (Sleeper, ESPN, News RSS)</p>' if ctx.source_url else ""
+    source = f'<p class="source-line">Sources: <a href="{escape(ctx.source_url)}">nflverse W1–13</a> · FantasyCalc live trades · Sleeper, ESPN &amp; NFL News Wire</p>' if ctx.source_url else ""
 
     mode_script = """
 <script>
