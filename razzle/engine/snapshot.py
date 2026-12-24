@@ -11,8 +11,9 @@ from razzle.engine.core import run_engine
 from razzle.engine.workbook import load_workbook_bundle
 
 
-def build_snapshot(out_dir: Path, *, legacy_case3: bool = True) -> dict:
-    bundle = load_workbook_bundle(legacy_houston_preset=legacy_case3)
+def build_snapshot(out_dir: Path, *, legacy_case3: bool = True, bundle=None) -> dict:
+    if bundle is None:
+        bundle = load_workbook_bundle(legacy_houston_preset=legacy_case3)
     if not legacy_case3:
         from razzle.engine.config import TeamSigmaOverride
 
@@ -162,7 +163,10 @@ def _pct(value: float, population: list[float]) -> int | None:
 def main():
     root = Path(__file__).resolve().parents[2]
     out = root / "screener" / "data" / "engine"
-    build_snapshot(out, legacy_case3=False)
+    from razzle.engine.fresh import load_fresh_bundle
+
+    payload = build_snapshot(out, legacy_case3=False, bundle=load_fresh_bundle())
+    print(f"projectionWeek={payload['meta']['projectionWeek']} players={payload['meta']['playerCount']}", flush=True)
     print(f"wrote {out / 'screener.json'}", flush=True)
 
 

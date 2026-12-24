@@ -19,7 +19,12 @@ def get_workbook_bundle() -> WorkbookBundle:
     global _BUNDLE
     with _LOCK:
         if _BUNDLE is None:
-            bundle = load_workbook_bundle(legacy_houston_preset=False)
+            try:
+                from razzle.engine.fresh import load_fresh_bundle
+
+                bundle = load_fresh_bundle()
+            except Exception:
+                bundle = load_workbook_bundle(legacy_houston_preset=False)
             bundle.config.clamp_default_rates = True
             bundle.config.thesis_active = True
             _BUNDLE = bundle
