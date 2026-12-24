@@ -635,6 +635,21 @@ def build_engine_support(year):
     games_rows, games_err = fetch_ok(NFL_GAMES)
     if team_rows is None or games_rows is None:
         return {"year": year, "skipped": True, "errors": {"team": team_err, "games": games_err}}
+    # nflverse stats_team_week has no points columns; take pf/pa from games.csv.
+    score_by = {}
+    for grow in games_rows:
+        try:
+            gseason, gweek = int(grow.get("season")), int(grow.get("week"))
+        except (TypeError, ValueError):
+            continue
+        if gseason != year:
+            continue
+        for team_col, pf_col, pa_col in (
+            ("home_team", "home_score", "away_score"),
+            ("away_team", "away_score", "home_score"),
+        ):
+            if grow.get(team_col):
+                score_by[(grow[team_col], gweek)] = (whole(grow.get(pf_col)), whole(grow.get(pa_col)))
     team_week = []
     for row in team_rows:
         if (row.get("season_type") or "") != "REG":
@@ -650,12 +665,12 @@ def build_engine_support(year):
             {
                 "team": row.get("team") or "",
                 "week": week,
-                "passAtt": whole(row.get("passing_attempts")),
+                "passAtt": whole(row.get("attempts") or row.get("passing_attempts")),
                 "sacks": whole(row.get("sacks_suffered")),
-                "carries": whole(row.get("rushing_attempts")),
+                "carries": whole(row.get("carries") or row.get("rushing_attempts")),
                 "targets": whole(row.get("targets")),
-                "pf": whole(row.get("points_for")),
-                "pa": whole(row.get("points_against")),
+                "pf": score_by.get((row.get("team") or "", week), (None, None))[0],
+                "pa": score_by.get((row.get("team") or "", week), (None, None))[1],
             }
         )
     schedule = []
